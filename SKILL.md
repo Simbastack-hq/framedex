@@ -13,16 +13,17 @@ Direction, still a goal and not built yet.
 
 Released v0.2 indexes, rolls up and filters. It does not cut Reels or export carousels, and no release picks shortlists. When asked for those, say so plainly.
 
-A source install after v0.2 also has two unreleased experiments, tracked in https://github.com/Simbastack-hq/framedex/issues/32.
+A source install after v0.2 also has unreleased experiments, tracked in https://github.com/Simbastack-hq/framedex/issues/32.
 
 - `fdx-selects` reads `fdx-query --json` on stdin and returns a ranked, explained shortlist of photos and clips. It ranks by editor and model ratings, filters by recorded month and keyword, stacks bursts and RAW+JPEG pairs and never surfaces an editor cull. It reads metadata only and cannot judge composition. Guide in `docs/selects.md`.
 - `python -m framedex.edit_eval` scores saved picker results against hand labels. Guide in `docs/evaluation.md`.
+- Opt-in whole-shoot review. `python -m framedex.cull --photos 100 < records.json > shoot.json` reads unfiltered `fdx-query --json` records and lists every reviewable photo stack plus every row left out (`docs/cull.md`). The person opens `tools/contact-sheet.html`, loads `shoot.json` and reviews under Suggested, Second look, All and Picked (`docs/contact-sheet.md`). The page never opens paths. JPEG previews are attached by hand. For RAW files, `python -m framedex.cull_previews <folder> --output <new folder>` writes small upright previews named like `IMG_0412.CR3.jpg` from that one folder only (`docs/cull-previews.md`). Run it only on a folder the person names.
 
 ```bash
 fdx-query /Volumes/SSD-2024 --json | fdx-selects --month 2024-08 --keyword migration
 ```
 
-Present `fdx-selects` output as a starting point for review, never a final pick. Explain each candidate from its `evidence`, show alternates on the `fdx-mcp` contact sheet and leave the decision to the person. If the command is missing, the install predates it, so fall back to `fdx-query` and the contact sheet. See `VISION.md` and `ROADMAP.md`.
+Present `fdx-selects` and `framedex.cull` output as a starting point for review, never a final pick. Nothing is picked or rejected for the person. Neither judges artistic quality and both can miss good frames. Explain each candidate from its `evidence`, show alternates on the `fdx-mcp` contact sheet and leave the decision to the person. If the command is missing, the install predates it, so fall back to `fdx-query` and the contact sheet. See `VISION.md` and `ROADMAP.md`.
 
 ## Per-clip pipeline
 

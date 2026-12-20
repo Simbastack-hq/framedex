@@ -82,6 +82,20 @@ main { max-width: 1640px; margin: 0 auto; padding: 24px var(--pad) 72px; }
 .group-list h2 span { font-size: 12.5px; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--text-3); }
 .grid { display: grid; align-items: start; gap: 40px 28px; grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--card-min)), 1fr)); }
 .empty { font-size: 13px; color: var(--text-3); }
+/* ---- whole shoot. One quiet switch, a coverage line and a pager. ---- */
+.switch { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 14px; }
+.views { display: flex; gap: 2px; padding: 2px; max-width: 100%; overflow-x: auto; border: 1px solid var(--line-2); border-radius: 8px; scrollbar-width: none; }
+.views button { height: calc(var(--ctl) - 4px); padding: 0 10px; border-color: transparent; color: var(--text-2); }
+.views button[aria-pressed="true"] { background: var(--raised); border-color: var(--line-2); color: var(--text); }
+.views .n { font: 11.5px var(--mono); color: var(--text-3); font-variant-numeric: tabular-nums; }
+.coverage { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-bottom: 18px; font-size: 12.5px; color: var(--text-3); }
+.coverage button { height: 26px; padding: 0 8px; font-size: 12.5px; }
+.pager { display: flex; align-items: center; justify-content: center; gap: 12px; margin-top: 32px; font: 12px var(--mono); color: var(--text-2); }
+#sheet.cull .card.is-picked:not(.is-pinned) .stage { outline: 2px solid var(--text-2); outline-offset: 3px; }
+.meta .rescued { color: var(--mark); }
+.acts [data-role="flag"][aria-pressed="true"], #v-flag[aria-pressed="true"] { color: var(--caution); }
+.gap-list { max-height: 40vh; overflow: auto; padding-left: 16px; font: 12px var(--mono); color: var(--text-2); overflow-wrap: anywhere; }
+.gap-list li { margin: 3px 0; }
 
 /* ---- one frame. Every picture on the page sits in a 3:2 box. ---- */
 .frame { position: relative; aspect-ratio: 3 / 2; overflow: hidden; border-radius: 2px; background: #080808; }
@@ -105,6 +119,12 @@ main { max-width: 1640px; margin: 0 auto; padding: 24px var(--pad) 72px; }
 }
 .offline-mark { padding: 3px 8px; font: 500 10.5px var(--mono); letter-spacing: .14em; color: var(--text-2); background: #151515; }
 .offline-why { max-width: 30ch; padding: 0 8px; background: #151515; }
+/* A RAW shown through its paired JPEG. The label never hides. */
+.frame.is-proxy { box-shadow: inset 0 0 0 1px var(--caution); }
+.proxy-tag {
+  position: absolute; left: 6px; bottom: 6px; max-width: calc(100% - 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: 2px 6px; font: 500 10px var(--mono); letter-spacing: .06em; color: var(--caution); background: rgba(16, 16, 16, .86);
+}
 
 /* ---- card ---- */
 .card { display: flex; flex-direction: column; min-width: 0; border-radius: 2px; scroll-margin: 76px 0 24px; }
@@ -208,6 +228,10 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   main { padding-top: 18px; }
   .intro { padding-bottom: 22px; }
   .grid { gap: 30px 20px; }
+  .switch { flex-direction: column; align-items: stretch; }
+  .views { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); overflow: visible; }
+  .views button { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; height: var(--ctl); padding: 0 12px; white-space: nowrap; }
+  .coverage button { height: 36px; margin-left: -8px; }
   .v-bar { padding: 8px 12px; }
   .v-title { order: 3; flex: 1 1 100%; flex-direction: column; gap: 2px; }
   .v-actions { margin-left: auto; }
@@ -235,8 +259,9 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
       <button type="button" id="menu-button" aria-haspopup="true" aria-expanded="false" aria-controls="menu-panel"><span data-icon="menu"></span>Menu</button>
       <div class="menu-panel" id="menu-panel" hidden>
         <p class="menu-label">Shortlist</p>
-        <button type="button" id="open-shortlist">Open shortlist…</button>
+        <button type="button" id="open-shortlist">Open shortlist or manifest…</button>
         <button type="button" id="load-demo">Show the demo shoot</button>
+        <button type="button" id="load-demo-v1">Show the shortlist demo</button>
         <hr>
         <p class="menu-label">Previews</p>
         <button type="button" id="attach-previews" disabled>Attach previews…</button>
@@ -262,18 +287,29 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     <div>
       <h1 id="intro-title">Migration in August</h1>
       <p id="demo-note" role="note">Select a photo and press Enter, or tap its expand icon, to compare frames. Pick the moment you’d keep.</p>
-      <p id="intro-empty" hidden>Open the shortlist JSON written by <code>fdx-selects</code>. Each suggestion appears as one frame with its alternates beside it.</p>
+      <p id="intro-empty" hidden>Open the shortlist JSON written by <code>fdx-selects</code>, or a whole-shoot manifest from <code>python -m framedex.cull</code>. Each stack appears as one frame with its alternates beside it.</p>
     </div>
     <div class="intro-open">
-      <button type="button" class="primary" id="welcome-open">Open your shortlist…</button>
+      <button type="button" class="primary" id="welcome-open">Open your shortlist or manifest…</button>
       <p class="privacy">Works offline. Your files stay here.</p>
     </div>
   </section>
   <div id="sheet" hidden>
     <p class="notice" id="attach-hint" hidden><span>Frames stay offline until you attach previews. Choose the JPEG or PNG files of this shoot. They are matched by file name and never leave this page.</span><button type="button" id="attach-inline">Attach previews…</button></p>
     <p class="notice" id="preview-note" hidden></p>
-    <section class="group-list" aria-labelledby="h-photos"><h2 id="h-photos">Photos <span id="c-photos"></span></h2><div class="grid" id="grid-photos"></div></section>
-    <section class="group-list" aria-labelledby="h-videos"><h2 id="h-videos">Clips <span id="c-videos"></span></h2><div class="grid" id="grid-videos"></div></section>
+    <div class="switch" id="switch" hidden>
+      <div class="views" role="group" aria-label="Views of this shoot" id="views">
+        <button type="button" data-view="suggested" title="The first pass, in suggestion order (V cycles views)">Suggested <span class="n" id="n-suggested"></span></button>
+        <button type="button" data-view="second" title="Stacks you flagged for a second look">Second look <span class="n" id="n-second"></span></button>
+        <button type="button" data-view="all" title="Every stack, in recorded order. Untimed stacks come last">All <span class="n" id="n-all"></span></button>
+        <button type="button" data-view="picked" title="Your picks, in recorded order">Picked <span class="n" id="n-picked"></span></button>
+      </div>
+      <button type="button" id="hide-picked" aria-pressed="false" title="Hide picked stacks to skim the rest (H)">Hide picked</button>
+    </div>
+    <p class="coverage" id="coverage" hidden><span id="coverage-text"></span><button type="button" class="quiet" id="show-gaps">What is not on the sheet</button></p>
+    <section class="group-list" aria-labelledby="h-photos"><h2 id="h-photos">Photos <span id="c-photos"></span></h2><div class="grid" id="grid-photos"></div>
+      <nav class="pager" id="pager" aria-label="Pages" hidden><button type="button" id="page-prev" title="Previous page (Page Up)">Previous</button><span id="page-pos"></span><button type="button" id="page-next" title="Next page (Page Down)">Next</button></nav></section>
+    <section class="group-list" id="sec-videos" aria-labelledby="h-videos"><h2 id="h-videos">Clips <span id="c-videos"></span></h2><div class="grid" id="grid-videos"></div></section>
   </div>
   <div class="vh" id="live" aria-live="polite"></div>
 </main>
@@ -281,12 +317,13 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
 <dialog class="viewer" id="viewer" aria-labelledby="v-title">
   <div class="v-bar">
     <div class="v-nav">
-      <button type="button" class="icon quiet" id="v-prev" aria-label="Previous suggestion" title="Previous suggestion (←)"><span data-icon="prev"></span></button>
+      <button type="button" class="icon quiet" id="v-prev" aria-label="Previous stack in this view" title="Previous stack (←)"><span data-icon="prev"></span></button>
       <span class="v-pos" id="v-pos"></span>
-      <button type="button" class="icon quiet" id="v-next" aria-label="Next suggestion" title="Next suggestion (→)"><span data-icon="next"></span></button>
+      <button type="button" class="icon quiet" id="v-next" aria-label="Next stack in this view" title="Next stack (→)"><span data-icon="next"></span></button>
     </div>
     <div class="v-title"><h2 id="v-title"></h2><span class="v-meta" id="v-meta"></span></div>
     <div class="v-actions">
+      <button type="button" id="v-flag" data-role="v-flag" title="Second look (S)" hidden></button>
       <button type="button" id="v-pin" data-role="v-pin" title="Pin (P)"></button>
       <button type="button" id="v-pick" data-role="v-pick" title="Pick or unpick (X)"></button>
       <button type="button" class="icon quiet" id="v-close" aria-label="Close the larger view" title="Close (Esc)"><span data-icon="close"></span></button>
@@ -305,11 +342,20 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   <div class="panel-body">
     <h3>This sheet</h3>
     <dl class="facts" id="overview"></dl>
+    <section id="gaps-panel" hidden>
+      <h3 id="gaps-title">Not on the sheet</h3>
+      <p class="fact" id="gaps-note"></p>
+      <ul class="gap-list" id="gap-list"></ul>
+      <button type="button" id="gaps-more" hidden>Show more</button>
+    </section>
     <h3>Keys</h3>
     <dl class="facts">
-      <dt><kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Move between suggestions. <kbd>Home</kbd> and <kbd>End</kbd> jump to the first and last</dd>
+      <dt><kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Move between stacks in the view. <kbd>Home</kbd> and <kbd>End</kbd> jump to the first and last</dd>
       <dt><kbd>Space</kbd> or <kbd>X</kbd></dt><dd>Pick or unpick</dd>
       <dt><kbd>P</kbd></dt><dd>Pin or unpin</dd>
+      <dt><kbd>S</kbd></dt><dd>Flag or unflag for a second look. Whole shoot only</dd>
+      <dt><kbd>V</kbd> and <kbd>H</kbd></dt><dd>Next view and Hide picked. Whole shoot only</dd>
+      <dt><kbd>Page Up</kbd> <kbd>Page Down</kbd></dt><dd>Previous or next page of 60 stacks. Whole shoot only</dd>
       <dt><kbd>1</kbd> to <kbd>9</kbd></dt><dd>Show that alternate as the chosen frame</dd>
       <dt><kbd>0</kbd></dt><dd>Back to the original pick</dd>
       <dt><kbd>Enter</kbd></dt><dd>Open the larger view to compare a stack side by side. <kbd>Esc</kbd> closes it</dd>
@@ -323,7 +369,12 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
         <li>Each card is one suggestion. Bursts and RAW + JPEG pairs are stacked. A stack is not a scene. The frames of a stack sit under the card. The larger view puts them side by side at full size. Open it with <kbd>Enter</kbd>, a double click or the corner button on a frame.</li>
         <li>The line under a file name opens the indexer's description and the reasons the frame was suggested. That text is copied from the records. The frame is what you judge. When the text belongs to another frame, the card says so in amber.</li>
         <li>Every suggestion starts picked. A pinned stack is outlined in orange and locked until you unpin it. An unpicked stack is dimmed. Unpicked is not a cull and changes nothing in the archive.</li>
-        <li>Attach previews picks JPEG or PNG files you choose. A file shows only when its name matches exactly one item and you have chosen exactly one file with that name. The match is by name only and does not prove it is the same frame. RAW, video, missing and ambiguous files stay offline. Choosing a second file with a name already chosen makes that name ambiguous, even if it is the same file. Clear previews or reopen the shortlist to choose again.</li>
+        <li>A whole-shoot manifest from <code>python -m framedex.cull</code> starts with nothing picked. Suggested is the first pass. Second look holds what you flagged. All lists every stack in recorded order with untimed ones last. Picked holds your choices. A pick outside the suggestions is marked Rescued. Earlier culls stay visible as evidence and can be picked. Rows that are not on the sheet are listed here by file name and reason. Counts cover only the submitted records.</li>
+        <li>A RAW also shows when you attach the exact <code>NAME.CR3.jpg</code> written by a RAW preview helper for <code>NAME.CR3</code>. It is labelled RAW preview and wins over a pair proxy. It is refused when the RAW name is shared or a record already carries that preview name.</li>
+        <li>Attach previews picks JPEG or PNG files you choose. A file shows only when its name matches exactly one item, case included, you have chosen exactly one file with that name and the browser can draw it. The match is by name only and does not prove it is the same frame. Video, HEIC, TIFF, Photos items, missing and ambiguous files stay offline. Choosing a second file with a name already chosen makes that name ambiguous at once, even if it is the same file. Clear previews or reopen the shortlist to choose again.</li>
+        <li>A RAW file is never decoded. In a RAW + JPEG pair with the same name, the RAW shows its JPEG with an amber JPEG proxy label once that JPEG is shown. The RAW stays the chosen frame with its own rating and decision. Bursts and near names never lend a proxy.</li>
+        <li>The page works on a snapshot. It reads the shortlist once. A preview stops showing if its file moves or changes after you attach it. Attach it again after Clear previews. Drop a shortlist on its own, not together with previews.</li>
+        <li>Only Chromium has been checked. Firefox and Safari are untested.</li>
         <li>Export decisions starts a download of your choices as a separate JSON file. The page cannot tell whether it was saved. Keep the downloaded file. Open decisions restores it only against the identical shortlist.</li>
       </ul>
     </section>
@@ -339,11 +390,20 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   const VERSION = 1;
   // shortlistBytes and decisionsBytes are file size caps. Every accepted
   // shortlist is checked so its largest possible export stays under decisionsBytes.
-  const LIMITS = Object.freeze({ items: 2000, alternates: 200, evidence: 64, id: 4096, text: 8000, shortlistBytes: 25e6, decisionsBytes: 52e6 });
+  // stacks, gaps and cullBytes cap an fdx-cull manifest. The shortlist limits stay as they were.
+  const LIMITS = Object.freeze({ items: 2000, alternates: 200, evidence: 64, id: 4096, text: 8000, shortlistBytes: 25e6, decisionsBytes: 52e6,
+    stacks: 12000, gaps: 100000, cullBytes: 60e6 });
+  const CULL = 'fdx-cull';
+  const CULL_VERSION = 2; // decisions version for a whole shoot
+  const CULL_KEYS = ['format', 'version', 'input_records', 'suggested', 'gaps', 'sheet'];
   const LATEST_TIME = '+275760-09-13T00:00:00.000Z'; // longest toISOString() output
   const SECTIONS = [['photos', 'image'], ['videos', 'video']];
   const COPIED = 'editor kept this non-primary frame, its assessment is copied';
+  const COPIED_CULL = 'editor kept this non-primary frame'; // the fdx-cull wording of the same note
   const PREVIEWABLE = { jpg: 'jpeg', jpeg: 'jpeg', png: 'png' };
+  // Camera RAW extensions. Only these count as RAW. HEIC, TIFF, Photos library ids and the rest are unsupported.
+  const RAW_EXT = new Set(['3fr', 'arw', 'cr2', 'cr3', 'crw', 'dcr', 'dng', 'erf', 'fff', 'iiq', 'k25', 'kdc', 'mef', 'mos', 'mrw',
+    'nef', 'nrw', 'orf', 'pef', 'raf', 'raw', 'rw2', 'rwl', 'sr2', 'srf', 'srw', 'x3f']);
   const DEMO_DIR = '/demo/serengeti-2024-08/';
   const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
   const fail = (msg) => { throw new Error(msg); };
@@ -361,6 +421,13 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   /* Check the fdx-selects object and return frozen stacks. Error messages
      never repeat a value from the input. The input is only read. */
   function validateShortlist(data) {
+    if (isObj(data) && data.format === CULL) fail('This is a whole-shoot cull manifest. Open it with a contact sheet that knows fdx-cull.');
+    return checkSheet(data, false);
+  }
+
+  /* The fdx-selects shape, shared by the shortlist and the sheet inside a cull
+     manifest. cull allows 12,000 stacks, a cull rating and longer time text. */
+  function checkSheet(data, cull) {
     if (!isObj(data)) fail('Expected the JSON object written by fdx-selects.');
     for (const k of ['photos', 'videos', 'summary', 'omitted']) {
       if (!Object.prototype.hasOwnProperty.call(data, k)) fail('Missing "' + k + '". Is this fdx-selects output?');
@@ -368,7 +435,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     if (!Array.isArray(data.photos) || !Array.isArray(data.videos) || !Array.isArray(data.omitted) || !isObj(data.summary)) {
       fail('photos, videos and omitted must be lists and summary an object.');
     }
-    if (data.photos.length + data.videos.length > LIMITS.items) fail('Too many items for one contact sheet.');
+    if (data.photos.length + data.videos.length > (cull ? LIMITS.stacks : LIMITS.items)) fail('Too many items for one contact sheet.');
     const seen = new Set();
     const stacks = [];
     for (const [section, mediaType] of SECTIONS) {
@@ -380,9 +447,10 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
         if (it.media_type !== mediaType) fail(where + ' has the wrong media_type for its list.');
         if (it.rank !== n + 1) fail(where + ' has a rank out of order.');
         if (!['editor', 'model', 'none'].includes(it.rating_source)) fail(where + ' has an unknown rating_source.');
-        const ratingOk = it.rating_source === 'none' ? it.rating === null : it.rating === 'keep' || it.rating === 'review';
+        const ratingOk = it.rating_source === 'none' ? it.rating === null
+          : it.rating === 'keep' || it.rating === 'review' || (cull && it.rating === 'cull');
         if (!ratingOk) fail(where + ' has a rating that does not fit its source.');
-        const time = text(it.creation_time, where + ' has an invalid creation_time.', 64, true);
+        const time = text(it.creation_time, where + ' has an invalid creation_time.', cull ? LIMITS.text : 64, true);
         const scene = text(it.scene, where + ' has an invalid scene.', LIMITS.text, true);
         let group = null;
         if (it.group !== null) {
@@ -406,12 +474,97 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
           id, section, mediaType, rank: n + 1, rating: it.rating, source: it.rating_source,
           time: time && time.trim() ? time : null, scene: scene && scene.trim() ? scene : null,
           group, alternates: Object.freeze(alternates), evidence: Object.freeze(evidence),
-          copiedAssessment: evidence.includes(COPIED),
+          copiedAssessment: evidence.includes(COPIED) || evidence.includes(COPIED_CULL),
         }));
       });
     }
-    if (decisionsCeiling(stacks) > LIMITS.decisionsBytes) fail('Decisions for this shortlist could be too large to reopen. Split the shoot into smaller shortlists.');
+    if (decisionsCeiling(stacks, cull) > LIMITS.decisionsBytes) fail('Decisions for this shortlist could be too large to reopen. Split the shoot into smaller shortlists.');
     return Object.freeze(stacks);
+  }
+
+  /* Check an fdx-cull manifest and its coverage. Returns frozen stacks, the
+     suggested stack indices in suggestion order, the gaps and the input count.
+     Refuses the whole file when any check fails. Messages never repeat values. */
+  function validateCull(data) {
+    if (!isObj(data) || data.format !== CULL) fail('Expected the fdx-cull manifest.');
+    if (data.version !== 1) fail('This cull manifest uses an unsupported version.');
+    const keys = Object.keys(data);
+    if (keys.length !== CULL_KEYS.length || !CULL_KEYS.every((k) => keys.includes(k))) fail('The cull manifest has missing or unexpected fields.');
+    const stacks = checkSheet(data.sheet, true);
+    if (data.sheet.videos.length) fail('A cull manifest lists photos only. Clips belong in gaps.');
+    if (data.sheet.omitted.length) fail('A cull manifest names left out rows in gaps, not in omitted.');
+    const index = new Map(stacks.map((s, i) => [s.id, i]));
+    if (!Array.isArray(data.suggested) || data.suggested.length > stacks.length) fail('suggested must be a list of stacks on the sheet.');
+    const suggested = [];
+    const taken = new Set();
+    data.suggested.forEach((id, n) => {
+      const i = typeof id === 'string' ? index.get(id) : undefined;
+      if (i === undefined) fail('Suggestion ' + (n + 1) + ' is not a stack on the sheet.');
+      if (taken.has(i)) fail('Suggestion ' + (n + 1) + ' repeats a stack.');
+      if (stacks[i].rating === 'cull') fail('Suggestion ' + (n + 1) + ' is an earlier reject.');
+      taken.add(i);
+      suggested.push(i);
+    });
+    if (!Array.isArray(data.gaps) || data.gaps.length > LIMITS.gaps) fail('gaps must be a list of at most ' + LIMITS.gaps + ' rows.');
+    const onSheet = new Set(stacks.flatMap((s) => members(s)));
+    const gapIds = new Set(), dupIds = [];
+    const gaps = data.gaps.map((g, n) => {
+      const where = 'Gap ' + (n + 1);
+      if (!isObj(g) || Object.keys(g).length !== 2) fail(where + ' is malformed.');
+      const id = text(g.id, where + ' has no usable id.', LIMITS.id);
+      if (!id.trim()) fail(where + ' has no usable id.');
+      if (typeof g.reason !== 'string' || !/^[a-z_]{1,40}$/.test(g.reason)) fail(where + ' has an unknown reason.');
+      if (g.reason === 'duplicate') dupIds.push(id);
+      else {
+        // Row names like #12 stand for rows without an id, so only real ids must stay off the sheet.
+        if (onSheet.has(id) && !/^#\d+$/.test(id)) fail(where + ' names a row that is also on the sheet.');
+        gapIds.add(id);
+      }
+      return Object.freeze({ id, reason: g.reason });
+    });
+    if (dupIds.some((id) => !onSheet.has(id) && !gapIds.has(id))) fail('A duplicate gap names an id that is nowhere else in the manifest.');
+    const frames = onSheet.size;
+    if (!Number.isInteger(data.input_records) || data.input_records !== frames + gaps.length) {
+      fail('input_records does not equal the frames on the sheet plus the gaps.');
+    }
+    return Object.freeze({ stacks, suggested: Object.freeze(suggested), gaps: Object.freeze(gaps), inputRecords: data.input_records, frames });
+  }
+
+  /* Stack indices in recorded order. Timed stacks sort by their recorded text
+     as written, untimed ones follow in rank order. No time is guessed. */
+  function chronoOrder(stacks) {
+    const idx = stacks.map((_, i) => i);
+    return idx.sort((a, b) => {
+      const ta = stacks[a].time, tb = stacks[b].time;
+      if (ta !== tb) {
+        if (ta === null) return 1;
+        if (tb === null) return -1;
+        return ta < tb ? -1 : 1;
+      }
+      return stacks[a].rank - stacks[b].rank;
+    });
+  }
+
+  const VIEWS = ['suggested', 'second', 'all', 'picked'];
+  /* The stacks one view lists, in its order. suggested keeps the manifest
+     order. The others follow recorded order. hidePicked applies to all only. */
+  function viewList(view, suggested, chrono, state, hidePicked) {
+    if (view === 'suggested') return suggested.slice();
+    if (view === 'second') return chrono.filter((i) => state[i].second);
+    if (view === 'picked') return chrono.filter((i) => state[i].picked);
+    return hidePicked ? chrono.filter((i) => !state[i].picked) : chrono.slice();
+  }
+  function viewCounts(suggested, chrono, state) {
+    let second = 0, picked = 0;
+    for (const st of state) { if (st.second) second++; if (st.picked) picked++; }
+    return { suggested: suggested.length, second, all: chrono.length, picked };
+  }
+  /* The next or previous stack from stack i in list. When i has just left the
+     list, anchor is the position it held, so stepping lands on its old neighbours. */
+  function neighbour(list, i, anchor, by) {
+    const at = list.indexOf(i);
+    const n = at >= 0 ? at + by : (by > 0 ? anchor : anchor - 1);
+    return n >= 0 && n < list.length ? list[n] : -1;
   }
 
   /* Display-only facts from summary. Bad fields are skipped, not trusted. */
@@ -461,55 +614,69 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     return m ? m[1].toLowerCase() : '';
   }
   const members = (stack) => [stack.id, ...stack.alternates];
-  const initialState = (stacks) => stacks.map((s) => ({ chosen: s.id, picked: true, pinned: false }));
+  /* A shortlist starts with every suggestion picked. A whole shoot starts with
+     nothing picked and nothing flagged, so no choice is made for the editor. */
+  const initialState = (stacks, cull) => stacks.map((s) => (cull
+    ? { chosen: s.id, picked: false, pinned: false, second: false }
+    : { chosen: s.id, picked: true, pinned: false }));
 
-  function buildDecisions(stacks, state, sha, demo, exportedAt) {
-    return {
-      format: FORMAT,
-      version: VERSION,
-      shortlist_sha256: sha,
+  /* Version 1 binds to a shortlist. Version 2 binds to a cull manifest and
+     adds the second look flag. The two never open against each other. */
+  function buildDecisions(stacks, state, sha, demo, exportedAt, cull) {
+    const doc = { format: FORMAT, version: cull ? CULL_VERSION : VERSION };
+    doc[cull ? 'manifest_sha256' : 'shortlist_sha256'] = sha;
+    return Object.assign(doc, {
       demo: Boolean(demo),
       exported_at: exportedAt || null,
-      decisions: stacks.map((s, i) => ({
-        id: s.id,
-        media_type: s.mediaType,
-        rank: s.rank,
-        state: state[i].picked ? 'picked' : 'unpicked',
-        chosen: state[i].chosen,
-        pinned: state[i].pinned,
-      })),
-    };
+      decisions: stacks.map((s, i) => {
+        const d = {
+          id: s.id,
+          media_type: s.mediaType,
+          rank: s.rank,
+          state: state[i].picked ? 'picked' : 'unpicked',
+          chosen: state[i].chosen,
+          pinned: state[i].pinned,
+        };
+        if (cull) d.second_look = state[i].second;
+        return d;
+      }),
+    });
   }
   const serializeDecisions = (doc) => JSON.stringify(doc, null, 2) + '\n';
   const utf8Bytes = (s) => new TextEncoder().encode(s).length;
 
   /* Size in bytes of the largest export this shortlist allows. Every stack
      chooses its longest member, unpicked, unpinned, with the longest timestamp. */
-  function decisionsCeiling(stacks) {
+  function decisionsCeiling(stacks, cull) {
     const state = stacks.map((s) => {
       let chosen = s.id, size = utf8Bytes(JSON.stringify(s.id));
       for (const a of s.alternates) {
         const n = utf8Bytes(JSON.stringify(a));
         if (n > size) { chosen = a; size = n; }
       }
-      return { chosen, picked: false, pinned: false };
+      return { chosen, picked: false, pinned: false, second: false };
     });
-    return utf8Bytes(serializeDecisions(buildDecisions(stacks, state, 'f'.repeat(64), false, LATEST_TIME)));
+    return utf8Bytes(serializeDecisions(buildDecisions(stacks, state, 'f'.repeat(64), false, LATEST_TIME, cull)));
   }
 
-  /* All or nothing. Returns a fresh state array or throws. */
-  function parseDecisions(obj, stacks, sha) {
+  /* All or nothing. Returns a fresh state array or throws. cull says which
+     kind of sheet is open, so each version opens only against its own kind. */
+  function parseDecisions(obj, stacks, sha, cull) {
     if (!isObj(obj) || obj.format !== FORMAT) fail('This is not a decisions file from the framedex contact sheet.');
-    if (obj.version !== VERSION) fail('This decisions file uses an unsupported version.');
-    const extra = Object.keys(obj).filter((k) => !['format', 'version', 'shortlist_sha256', 'demo', 'exported_at', 'decisions'].includes(k));
+    if (obj.version !== VERSION && obj.version !== CULL_VERSION) fail('This decisions file uses an unsupported version.');
+    if (obj.version === CULL_VERSION && !cull) fail('These decisions belong to a whole-shoot cull manifest, not a shortlist. Nothing was applied.');
+    if (obj.version === VERSION && cull) fail('These decisions belong to a shortlist, not this whole-shoot manifest. Nothing was applied.');
+    const shaKey = cull ? 'manifest_sha256' : 'shortlist_sha256';
+    const extra = Object.keys(obj).filter((k) => ![shaKey, 'format', 'version', 'demo', 'exported_at', 'decisions'].includes(k));
     if (extra.length) fail('This decisions file has unexpected fields.');
-    if (obj.shortlist_sha256 !== sha) fail('These decisions belong to a different or changed shortlist. Nothing was applied.');
-    if (!Array.isArray(obj.decisions) || obj.decisions.length !== stacks.length) fail('The decisions do not cover this shortlist exactly. Nothing was applied.');
+    if (obj[shaKey] !== sha) fail('These decisions belong to a different or changed ' + (cull ? 'manifest' : 'shortlist') + '. Nothing was applied.');
+    if (!Array.isArray(obj.decisions) || obj.decisions.length !== stacks.length) fail('The decisions do not cover this ' + (cull ? 'manifest' : 'shortlist') + ' exactly. Nothing was applied.');
     const index = new Map(stacks.map((s, i) => [s.id, i]));
     const state = new Array(stacks.length).fill(null);
     obj.decisions.forEach((d, n) => {
       const where = 'Decision ' + (n + 1);
-      if (!isObj(d) || Object.keys(d).length !== 6) fail(where + ' is malformed.');
+      if (!isObj(d) || Object.keys(d).length !== (cull ? 7 : 6)) fail(where + ' is malformed.');
+      if (cull && typeof d.second_look !== 'boolean') fail(where + ' has an invalid second look flag.');
       const i = typeof d.id === 'string' ? index.get(d.id) : undefined;
       if (i === undefined || state[i]) fail(where + ' names an unknown or repeated item.');
       const s = stacks[i];
@@ -518,25 +685,50 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
       if (typeof d.pinned !== 'boolean' || (d.pinned && d.state !== 'picked')) fail(where + ' has an invalid pin.');
       if (typeof d.chosen !== 'string' || !members(s).includes(d.chosen)) fail(where + ' chooses a frame outside its stack.');
       state[i] = { chosen: d.chosen, picked: d.state === 'picked', pinned: d.pinned };
+      if (cull) state[i].second = d.second_look;
     });
     return state;
+  }
+
+  /* The JPEG that may stand in for a RAW. Only an exact known pair qualifies.
+     The stack is a raw_jpeg group of exactly two images, one RAW and one JPEG,
+     with the same folder and the same name before the extension, case
+     included, and neither file name shared with another id. Bursts, other
+     group kinds, near names and shared names never lend a proxy. */
+  function rawProxy(stack, id, nameCount) {
+    if (stack.mediaType !== 'image' || !stack.group || stack.group.kind !== 'raw_jpeg') return null;
+    const all = members(stack);
+    if (all.length !== 2 || !RAW_EXT.has(extension(basename(id)))) return null;
+    const other = all[0] === id ? all[1] : all[0];
+    if (PREVIEWABLE[extension(basename(other))] !== 'jpeg') return null;
+    const stem = (x) => x.slice(0, x.length - basename(x).length) + basename(x).replace(/\.[A-Za-z0-9]+$/, '');
+    if (stem(id) !== stem(other)) return null;
+    if (nameCount.get(basename(id)) !== 1 || nameCount.get(basename(other)) !== 1) return null;
+    return other;
   }
 
   /* Suggest a preview file for each id by exact file name. files is every
      {name} chosen since the shortlist opened or previews were last cleared.
      Two chosen files with one name stay ambiguous, even when size and date
      agree, because metadata cannot prove they are the same file. A match is
-     a name suggestion, not proof of identity. Nothing is guessed. */
+     a name suggestion, not proof of identity. Nothing is guessed. A RAW in an
+     exact known pair is marked raw-proxy and names its JPEG. It shows that
+     JPEG only while the JPEG itself is shown. */
   function matchPreviews(stacks, files) {
-    const nameCount = new Map();
-    for (const s of stacks) for (const id of members(s)) nameCount.set(basename(id), (nameCount.get(basename(id)) || 0) + 1);
+    const nameCount = new Map(), lower = new Set();
+    for (const s of stacks) {
+      for (const id of members(s)) {
+        nameCount.set(basename(id), (nameCount.get(basename(id)) || 0) + 1);
+        lower.add(basename(id).toLowerCase());
+      }
+    }
     const byFileName = new Map();
     files.forEach((f, index) => {
       const list = byFileName.get(f.name) || [];
       list.push({ index });
       byFileName.set(f.name, list);
     });
-    const byId = new Map();
+    const byId = new Map(), helperNames = new Set();
     for (const s of stacks) {
       for (const id of members(s)) {
         const name = basename(id);
@@ -544,7 +736,18 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
         const list = byFileName.get(name) || [];
         let r;
         if (s.mediaType === 'video') r = { status: 'video' };
-        else if (!expect) r = { status: 'unsupported' };
+        else if (RAW_EXT.has(extension(name))) {
+          /* A RAW preview helper writes NAME.CR3.jpg next to NAME.CR3. That
+             exact file wins over a pair proxy. It is refused when the RAW name
+             is shared or a record carries the helper name in any case. */
+          const helper = name + '.jpg';
+          const own = nameCount.get(name) === 1 && !lower.has(helper.toLowerCase()) ? byFileName.get(helper) || [] : [];
+          const proxy = rawProxy(s, id, nameCount);
+          if (own.length) helperNames.add(helper);
+          if (own.length > 1) r = { status: 'file-ambiguous' };
+          else if (own.length === 1) r = { status: 'matched', index: own[0].index, expect: 'jpeg', rawPreview: helper };
+          else r = proxy ? { status: 'raw-proxy', proxy } : { status: 'raw' };
+        } else if (!expect) r = { status: 'unsupported' };
         else if (nameCount.get(name) > 1) r = { status: 'name-shared' };
         else if (list.length === 0) r = { status: 'offline' };
         else if (list.length > 1) r = { status: 'file-ambiguous' };
@@ -552,8 +755,92 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
         byId.set(id, r);
       }
     }
-    const unusedFiles = [...byFileName.keys()].filter((n) => !nameCount.has(n)).length;
+    const unusedFiles = [...byFileName.keys()].filter((n) => !nameCount.has(n) && !helperNames.has(n)).length;
     return { byId, unusedFiles };
+  }
+
+  /* Runs before any await when files are attached. A shown preview carries over
+     only when its id still matches the very same single file. Every other
+     address is listed for release at once, so a name that just became
+     ambiguous never shows its old file while new files are checked. Returns
+     fresh records and never changes old or next. */
+  function carryPreviews(old, next, files) {
+    const interim = new Map(), live = new Set(), release = [];
+    for (const [id, r] of next) {
+      const rec = Object.assign({}, r);
+      if (rec.status === 'matched') {
+        rec.file = files[rec.index];
+        const prev = old.get(id);
+        if (prev && prev.status === 'shown' && prev.url && prev.file === rec.file) {
+          rec.status = 'shown';
+          rec.url = prev.url;
+          live.add(prev.url);
+        }
+      }
+      interim.set(id, rec);
+    }
+    for (const prev of old.values()) if (prev.url && !live.has(prev.url) && !release.includes(prev.url)) release.push(prev.url);
+    return { interim, release };
+  }
+
+  /* Counts for the line above the frames. Only a decoded image counts as
+     shown. A RAW counts as a proxy only while its JPEG is shown. */
+  function tallyPreviews(byId) {
+    const t = { shown: 0, rawPreviews: 0, proxies: 0, offline: 0, shared: 0, ambiguous: 0, refused: 0, checking: 0 };
+    for (const r of byId.values()) {
+      if (r.status === 'shown' && r.url) { t.shown++; if (r.rawPreview) t.rawPreviews++; }
+      else if (r.status === 'raw-proxy') { const j = byId.get(r.proxy); if (j && j.status === 'shown' && j.url) t.proxies++; }
+      else if (r.status === 'offline') t.offline++;
+      else if (r.status === 'name-shared') t.shared++;
+      else if (r.status === 'file-ambiguous') t.ambiguous++;
+      else if (['bad', 'too-big', 'unreadable', 'undecodable'].includes(r.status)) t.refused++;
+      else if (r.status === 'matched') t.checking++;
+    }
+    return t;
+  }
+
+  /* The inline attach hint, or null when nothing waits for a preview. A lone
+     RAW counts too, since the cull_previews helper makes NAME.CR3.jpg for it.
+     The example name comes from the records only, never from a path read. */
+  function attachHint(byId) {
+    let offline = false, raw = null;
+    for (const [id, r] of byId) {
+      if (r.status === 'offline') offline = true;
+      else if (r.status === 'raw' && raw === null) raw = basename(id);
+    }
+    if (!offline && raw === null) return null;
+    const helper = raw === null ? '' : 'For a RAW file choose the preview that python -m framedex.cull_previews makes, named like ' + raw + '.jpg. ';
+    return (offline ? 'Frames stay offline until you attach previews. Choose the JPEG or PNG files of this shoot. '
+      : 'RAW frames stay offline until you attach previews. ') + helper + 'They are matched by file name and never leave this page.';
+  }
+
+  /* The note in place of cards when a view is empty. A shoot with no stacks
+     says so and points to the records left out, whatever the view. */
+  const VIEW_EMPTY = {
+    suggested: 'The first pass suggested nothing. Choose All to see every stack.',
+    second: 'Nothing flagged yet. Press S or use the flag on a card to set a stack aside for a second look.',
+    all: 'Every stack is picked. Turn off Hide picked to see them.',
+    picked: 'No picks yet. Pick with the circle or X.',
+  };
+  function emptyNote(view, stacks, gaps) {
+    if (stacks > 0) return VIEW_EMPTY[view];
+    if (!gaps) return 'This shoot has no reviewable photo stacks. The file lists no rows to review.';
+    return 'This shoot has no reviewable photo stacks. ' + (gaps === 1 ? '1 submitted record was' : gaps.toLocaleString('en') + ' submitted records were')
+      + ' left out. Choose See the ' + gaps.toLocaleString('en') + ' left out to read why.';
+  }
+
+  /* What a drop of files with these names means. One JSON alone opens as a
+     shortlist. JPEG and PNG files alone attach as previews. A JSON together
+     with anything else is refused whole, so no dropped file is silently
+     ignored. other counts files that are neither JSON nor JPEG or PNG. */
+  function classifyDrop(names) {
+    const json = names.filter((n) => /\.json$/i.test(n)).length;
+    const pictures = names.filter((n) => /\.(jpe?g|png)$/i.test(n)).length;
+    const other = names.length - json - pictures;
+    if (json > 1) return { kind: 'several-json', other };
+    if (json === 1) return { kind: names.length === 1 ? 'shortlist' : 'mixed', other };
+    if (pictures) return { kind: 'previews', other };
+    return { kind: 'none', other };
   }
 
   function sniff(b) {
@@ -634,10 +921,65 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     };
   }
 
+  /* Synthetic fdx-cull output for the demo, as python -m framedex.cull
+     --photos 4 would write it for the same frames. The giraffe is unrated and
+     untimed, so it sits outside the suggestions. One river frame carries an
+     editor cull and one roller frame a model cull, both shown on their own. */
+  function demoCull() {
+    const D = DEMO_DIR;
+    const item = (o) => Object.assign({ media_type: 'image', group: null, alternates: [], scene: null }, o);
+    const photos = [
+      item({ id: D + 'IMG_0413.JPG', rating: 'keep', rating_source: 'editor', creation_time: '2024-08-14T06:52:10',
+        scene: 'Wildebeest leaping from the bank into the river at dawn, spray catching the low sun.',
+        group: { kind: 'burst', id: 'b12' }, alternates: [D + 'IMG_0412.JPG'],
+        evidence: ['editor rated keep', 'burst group: 1 alternate(s) stacked', COPIED_CULL] }),
+      item({ id: D + 'IMG_0520.JPG', rating: 'keep', rating_source: 'model', creation_time: '2024-08-14T17:31:02',
+        scene: 'Lioness resting on a termite mound in golden grass, looking left.',
+        group: { kind: 'raw_jpeg', id: 'p3' }, alternates: [D + 'IMG_0520.CR3'],
+        evidence: ['model rated keep', 'raw_jpeg group: 1 alternate(s) stacked'] }),
+      item({ id: D + 'IMG_0601.JPG', rating: 'keep', rating_source: 'model', creation_time: '2024-08-15T12:05:44',
+        scene: 'Two elephants at a waterhole beside an acacia, flat midday light.',
+        evidence: ['model rated keep', '2 rows for this id, most cautious used'] }),
+      item({ id: D + 'IMG_0734.JPG', rating: 'review', rating_source: 'model', creation_time: '2024-08-16T08:14:27',
+        scene: 'Lilac-breasted roller lifting off a dead branch, wings half open.',
+        group: { kind: 'burst', id: 'b31' }, alternates: [D + 'IMG_0733.JPG'],
+        evidence: ['model rated review', 'burst group: 1 alternate(s) stacked'] }),
+      item({ id: D + 'IMG_0810.JPG', rating: null, rating_source: 'none', creation_time: null,
+        scene: 'Acacia and giraffe silhouetted against a low red sun.',
+        evidence: ['unrated', 'no valid rating, ranked last', 'creation time unknown, sorted last in its tier'] }),
+      item({ id: D + 'IMG_0414.JPG', rating: 'cull', rating_source: 'editor', creation_time: '2024-08-14T06:52:11',
+        group: { kind: 'burst', id: 'b12' }, evidence: ['editor rated cull', 'rejected member of burst group, shown on its own'] }),
+      item({ id: D + 'IMG_0735.JPG', rating: 'cull', rating_source: 'model', creation_time: '2024-08-16T08:14:28',
+        scene: 'Roller in flight past the branch, wings blurred.',
+        group: { kind: 'burst', id: 'b31' }, evidence: ['model rated cull', 'rejected member of burst group, shown on its own'] }),
+    ].map((p, n) => Object.assign(p, { rank: n + 1 }));
+    const gaps = [
+      { id: D + 'IMG_0601.JPG', reason: 'duplicate' },
+      { id: D + 'IMG_0901.JPG', reason: 'group_incomplete' },
+      { id: D + 'IMG_0902.JPG', reason: 'group_incomplete' },
+      { id: '#14', reason: 'no_identifier' },
+      { id: D + 'CLIP_0042.MOV', reason: 'non_image' },
+    ];
+    return {
+      format: CULL, version: 1, input_records: 15,
+      suggested: photos.slice(0, 4).map((p) => p.id),
+      gaps,
+      sheet: {
+        photos, videos: [], omitted: [],
+        summary: {
+          baseline: 'Deterministic metadata ranking. Editor keep, model keep, editor review, model review, unrated, then earlier rejects, then recorded time and id. It does not judge composition or learn taste.',
+          input_records: 15, stacks: 7, alternates: 3, rejected_stacks: 2, suggested: { requested: 4, returned: 4 },
+          gaps_by_reason: { duplicate: 1, group_incomplete: 2, no_identifier: 1, non_image: 1 },
+        },
+      },
+    };
+  }
+
   /* Where each demo frame sits in the embedded synthetic contact print. The
      print is one 3:2 image of 3 equal columns and 3 equal rows, so every tile
      is 3:2 as well. Values are [column, row] counted from zero. The RAW file
-     and the clip have no tile and stay offline, as real ones would. */
+     and the clip have no tile. The RAW shows its pair's tile as a labelled
+     JPEG proxy and the clip stays offline, as real ones would. */
   function demoPlate() {
     const rows = [
       ['IMG_0412.JPG', 'IMG_0413.JPG', 'IMG_0414.JPG'],
@@ -650,9 +992,9 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   }
 
   root.FdxCore = Object.freeze({
-    FORMAT, VERSION, LIMITS, parseJson, validateShortlist, readSummary, canonical, fingerprint, basename,
-    members, initialState, buildDecisions, serializeDecisions, decisionsCeiling, parseDecisions,
-    matchPreviews, sniff, fitTiles, demoShortlist, demoPlate,
+    FORMAT, VERSION, CULL, CULL_VERSION, LIMITS, VIEWS, parseJson, validateShortlist, validateCull, readSummary, canonical, fingerprint, basename,
+    members, initialState, buildDecisions, serializeDecisions, decisionsCeiling, parseDecisions, chronoOrder, viewList, viewCounts, neighbour,
+    matchPreviews, carryPreviews, tallyPreviews, attachHint, emptyNote, classifyDrop, sniff, fitTiles, demoShortlist, demoCull, demoPlate,
   });
 })(globalThis);
 </script>
@@ -669,20 +1011,27 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const TILE_GAP = 16, TILE_CAPTION = 36, TILE_MIN = 340; // match .v-frames and .v-frame .k in the styles
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  const S = { stacks: [], sha: '', demo: false, name: '', summary: null, state: [], base: [], baseNote: '', undo: [], files: [], previews: new Map(), urls: new Set(), art: new Map(), shared: new Set(), why: new Set() };
-  const V = { i: -1 }; // stack shown in the larger view, or -1 when it is closed
+  /* cull holds the checked fdx-cull manifest, or null for a shortlist. list is
+     the stack order on screen, rebuilt on every sheet render. */
+  const S = { stacks: [], sha: '', demo: false, name: '', summary: null, state: [], base: [], baseNote: '', undo: [], files: [], previews: new Map(), urls: new Set(), art: new Map(), shared: new Set(), why: new Set(),
+    cull: null, chrono: [], sug: new Set(), view: 'all', hidePicked: false, page: 0, list: [], gapShown: 0 };
+  const V = { i: -1, anchor: 0 }; // stack shown in the larger view, or -1 when it is closed. anchor is its last place in the list
+  const PAGE = 60, GAP_STEP = 200; // stacks per page and gap rows shown per step, for a whole shoot
   /* Generation counters. Each async step remembers the value it started with
      and drops its result when a newer request or another shortlist replaced it. */
   const T = { open: 0, sheet: 0, decisions: 0, previews: 0 };
   const OFFLINE = {
     video: ['VIDEO', 'Video clip, not previewed here'],
-    unsupported: ['RAW', 'Not a JPEG or PNG, not previewed'],
+    raw: ['RAW', 'RAW file, not decoded here'],
+    'raw-proxy': ['RAW', 'RAW file, not decoded here. Its JPEG pair shows as a proxy once that JPEG is shown'],
+    unsupported: ['UNSUPPORTED', 'Not a JPEG or PNG. HEIC, TIFF and Photos items are not previewed'],
     'name-shared': ['OFFLINE', 'File name shared by several items, kept offline'],
     'file-ambiguous': ['AMBIGUOUS', 'More than one chosen file has this name. Clear previews to choose again'],
     offline: ['OFFLINE', 'Attach previews to see this frame'],
     bad: ['REFUSED', 'Chosen file is not a valid JPEG or PNG'],
     'too-big': ['REFUSED', 'Chosen file is too large to preview'],
     unreadable: ['REFUSED', 'Chosen file could not be read'],
+    undecodable: ['REFUSED', 'Chosen file could not be shown as an image'],
     matched: ['…', 'Checking file'],
     'no-plate': ['DEMO', 'The synthetic demo print is not embedded in this copy'],
   };
@@ -699,6 +1048,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     pin: [['path', { d: 'M5.5 2.5h5' }], ['path', { d: 'M6.5 2.5V6l-2 3.5h7L9.5 6V2.5z', class: 'body' }], ['path', { d: 'M8 9.5v4' }]],
     picked: [['circle', { cx: 8, cy: 8, r: 7, class: 'fill' }], ['path', { d: 'M4.75 8.25L7 10.5l4.25-4.75', class: 'cut' }]],
     unpicked: [['circle', { cx: 8, cy: 8, r: 6.25 }]],
+    flag: [['path', { d: 'M4 14V2.5' }], ['path', { d: 'M4 3h8l-2 3 2 3H4z', class: 'body' }]],
   };
 
   /* DOM builder. Data only ever enters as text nodes or our own attributes. */
@@ -737,7 +1087,9 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   function showError(msg) { const e = $('#error'); e.textContent = msg; e.hidden = false; e.scrollIntoView({ block: 'nearest' }); }
   function clearError() { $('#error').hidden = true; $('#error').textContent = ''; }
   const nameOf = (id) => C.basename(id) + (S.shared.has(C.basename(id)) ? ' (name shared)' : '');
-  const same = (a, b) => a.chosen === b.chosen && a.picked === b.picked && a.pinned === b.pinned;
+  const same = (a, b) => a.chosen === b.chosen && a.picked === b.picked && a.pinned === b.pinned && a.second === b.second;
+  const VIEW_NAME = { suggested: 'Suggested', second: 'Second look', all: 'All', picked: 'Picked' };
+  const plural = (n, one, many) => n.toLocaleString('en') + ' ' + (n === 1 ? one : many);
   const changedCount = () => S.state.filter((st, i) => !same(st, S.base[i])).length;
   const isDirty = () => Boolean(S.sha) && changedCount() > 0;
   /* Changes to the built-in demo are not work to protect. Only changes to an
@@ -775,24 +1127,25 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   /* Read, check and fingerprint first. Ask about unsaved changes only when the
      result is ready to apply, so edits made while it loaded are never lost
      without a question. A newer open supersedes this one. */
+  const isCull = (data) => Boolean(data) && typeof data === 'object' && data.format === C.CULL;
   async function openSheet(read, demo, name, quiet) {
     clearError();
     const t = ++T.open;
-    let data, stacks, sha;
+    let data, stacks, sha, cull = null;
     try {
       data = await read();
       if (t !== T.open) return;
-      stacks = C.validateShortlist(data);
+      if (isCull(data)) { cull = C.validateCull(data); stacks = cull.stacks; } else stacks = C.validateShortlist(data);
       sha = await C.fingerprint(data);
     } catch (e) {
       if (t === T.open) {
         if (!S.sha) renderAll(); // the page starts on the demo. Fall back to the plain open state if it cannot load
-        showError((demo ? 'Demo failed. ' : 'Shortlist refused. ') + e.message);
+        showError((demo ? 'Demo failed. ' : isCull(data) ? 'Manifest refused. ' : 'Shortlist refused. ') + e.message);
       }
       return;
     }
     if (t !== T.open) return;
-    if (mustAsk() && !confirm('Your changes are not exported. Discard them and open ' + (demo ? 'the demo?' : 'this shortlist?'))) return;
+    if (mustAsk() && !confirm('Your changes are not exported. Discard them and open ' + (demo ? 'the demo?' : cull ? 'this manifest?' : 'this shortlist?'))) return;
     T.sheet++;
     T.decisions++;
     closeViewer(false);
@@ -800,20 +1153,28 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     const counts = new Map();
     for (const s of stacks) for (const id of C.members(s)) counts.set(C.basename(id), (counts.get(C.basename(id)) || 0) + 1);
     Object.assign(S, {
-      stacks, sha, demo, summary: C.readSummary(data), state: C.initialState(stacks), undo: [], baseNote: 'No changes',
+      stacks, sha, demo, summary: cull ? null : C.readSummary(data), state: C.initialState(stacks, Boolean(cull)), undo: [], baseNote: 'No changes',
       name: demo ? '' : String(name || '').slice(0, 200), why: new Set(),
       shared: new Set([...counts].filter(([, n]) => n > 1).map(([n]) => n)),
+      cull, chrono: cull ? C.chronoOrder(stacks) : [], sug: new Set(cull ? cull.suggested : []),
+      view: cull && !cull.suggested.length ? 'all' : 'suggested', hidePicked: false, page: 0, list: [], gapShown: GAP_STEP,
     });
     S.base = S.state.map((st) => ({ ...st }));
     S.previews = C.matchPreviews(stacks, []).byId;
     S.art = demo ? new Map(Object.entries(C.demoPlate())) : new Map();
     renderAll();
-    announce('Loaded ' + stacks.length + ' suggestions.' + (demo ? ' This is the synthetic demo shoot.' : ''));
+    announce(cull ? 'Loaded ' + plural(stacks.length, 'stack', 'stacks') + ' from a whole shoot.' + (demo ? ' This is the synthetic demo shoot.' : '')
+      : 'Loaded ' + stacks.length + ' suggestions.' + (demo ? ' This is the synthetic demo shoot.' : ''));
     const first = $('.card');
     if (first) first.focus({ preventScroll: Boolean(quiet) });
   }
-  const openShortlist = (file) => openSheet(async () => C.parseJson(await readText(file, MAX_SHORTLIST)), false, file.name);
-  const openDemo = (quiet) => openSheet(async () => C.demoShortlist(), true, '', quiet === true);
+  /* A manifest may be larger than a shortlist. A shortlist keeps its own 25 MB cap. */
+  const openShortlist = (file) => openSheet(async () => {
+    const data = C.parseJson(await readText(file, C.LIMITS.cullBytes));
+    if (!isCull(data) && file.size > MAX_SHORTLIST) throw new Error('The file is too large for a shortlist.');
+    return data;
+  }, false, file.name);
+  const openDemo = (quiet, shortlist) => openSheet(async () => (shortlist ? C.demoShortlist() : C.demoCull()), true, '', quiet === true);
 
   async function openDecisions(file) {
     clearError();
@@ -822,7 +1183,9 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     try {
       const raw = await readText(file, MAX_DECISIONS);
       if (t !== T.decisions || sheet !== T.sheet) return announce(STALE);
-      state = C.parseDecisions(C.parseJson(raw), S.stacks, S.sha);
+      const doc = C.parseJson(raw);
+      if (S.cull && S.demo && doc && doc.version === C.VERSION) throw new Error('These look like decisions for the shortlist demo. Choose Menu then Show the shortlist demo and open them there.');
+      state = C.parseDecisions(doc, S.stacks, S.sha, Boolean(S.cull));
     } catch (e) {
       if (t === T.decisions && sheet === T.sheet) showError('Decisions refused. ' + e.message);
       return;
@@ -854,43 +1217,60 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     renderCards();
     announce('Previews cleared.');
   }
+  /* True only when the browser really decodes the image at url. */
+  function decodes(url) {
+    const im = new Image();
+    im.src = url;
+    return im.decode().then(() => im.naturalWidth > 0, () => false);
+  }
   async function attachPreviews(list) {
     clearError();
     if (!S.sha || S.demo) return;
     const t = ++T.previews;
     S.files = S.files.concat([...list]);
-    const files = S.files, old = S.previews, made = [];
+    const files = S.files, made = [];
     const drop = () => { for (const u of made) URL.revokeObjectURL(u); announce(STALE); };
     const { byId, unusedFiles } = C.matchPreviews(S.stacks, files);
-    for (const [id, r] of byId) {
+    /* Before the first await. Names that became ambiguous or now point at
+       another file lose their old preview here, so it is never on screen
+       while the new files are checked. */
+    const { interim, release } = C.carryPreviews(S.previews, byId, files);
+    for (const u of release) { URL.revokeObjectURL(u); S.urls.delete(u); }
+    S.previews = interim;
+    renderCards();
+    const done = new Map();
+    for (const [id, rec] of interim) {
+      const r = Object.assign({}, rec);
+      done.set(id, r);
       if (r.status !== 'matched') continue;
-      const file = files[r.index];
-      const prev = old.get(id);
-      r.file = file;
-      if (prev && prev.file === file && prev.url) { r.url = prev.url; continue; }
+      const file = r.file;
       if (file.size > MAX_PREVIEW) { r.status = 'too-big'; continue; }
       let head = null;
       try { head = new Uint8Array(await file.slice(0, 16).arrayBuffer()); } catch (e) { head = null; }
       if (t !== T.previews) return drop();
       if (!head) { r.status = 'unreadable'; continue; }
       if (C.sniff(head) !== r.expect) { r.status = 'bad'; continue; }
-      r.url = URL.createObjectURL(file);
-      made.push(r.url);
+      const url = URL.createObjectURL(file);
+      made.push(url);
+      const ok = await decodes(url);
+      if (t !== T.previews) return drop();
+      if (!ok) { URL.revokeObjectURL(url); made.splice(made.indexOf(url), 1); r.status = 'undecodable'; continue; }
+      r.status = 'shown';
+      r.url = url;
     }
     if (t !== T.previews) return drop();
     for (const u of made) S.urls.add(u);
-    const live = new Set([...byId.values()].map((r) => r.url).filter(Boolean));
+    const live = new Set([...done.values()].map((r) => r.url).filter(Boolean));
     for (const u of S.urls) if (!live.has(u)) { URL.revokeObjectURL(u); S.urls.delete(u); }
-    S.previews = byId;
-    const tally = {};
-    for (const r of byId.values()) tally[r.status] = (tally[r.status] || 0) + 1;
-    const shown = [...byId.values()].filter((r) => r.url).length;
-    const parts = [shown + ' preview' + (shown === 1 ? '' : 's') + ' shown by file name'];
+    S.previews = done;
+    const tally = C.tallyPreviews(done);
+    const parts = [tally.shown + ' preview' + (tally.shown === 1 ? '' : 's') + ' shown by file name'];
+    if (tally.rawPreviews) parts.push(tally.rawPreviews + ' of them RAW preview' + (tally.rawPreviews === 1 ? '' : 's') + ' from a helper file');
+    if (tally.proxies) parts.push(tally.proxies + ' RAW file' + (tally.proxies === 1 ? '' : 's') + ' shown through a labelled JPEG proxy');
     if (tally.offline) parts.push(tally.offline + ' still offline');
-    if (tally['name-shared']) parts.push(tally['name-shared'] + ' with a shared name, kept offline');
-    if (tally['file-ambiguous']) parts.push(tally['file-ambiguous'] + ' with more than one chosen file, kept offline. Clear previews or reopen the shortlist to choose again');
-    const refused = (tally.bad || 0) + (tally['too-big'] || 0) + (tally.unreadable || 0);
-    if (refused) parts.push(refused + ' refused');
+    if (tally.shared) parts.push(tally.shared + ' with a shared name, kept offline');
+    if (tally.ambiguous) parts.push(tally.ambiguous + ' with more than one chosen file, kept offline. Clear previews or reopen the shortlist to choose again');
+    if (tally.refused) parts.push(tally.refused + ' refused');
     if (unusedFiles) parts.push(unusedFiles + ' chosen file name' + (unusedFiles === 1 ? '' : 's') + ' matched nothing');
     const note = $('#preview-note');
     note.textContent = parts.join(' · ') + '.';
@@ -916,11 +1296,18 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     const st = S.state[i], name = nameOf(st.chosen);
     commit(i, { ...st, pinned: !st.pinned, picked: true }, (st.pinned ? 'Unpinned ' : 'Pinned ') + name);
   }
+  /* A human flag only. Nothing from the model ever sets it. */
+  function toggleSecond(i) {
+    if (!S.cull) return;
+    const st = S.state[i], name = nameOf(st.chosen);
+    commit(i, { ...st, second: !st.second }, (st.second ? 'Second look flag removed from ' : 'Flagged for a second look ') + name);
+  }
+  /* A swap never picks. In a whole shoot the editor confirms with a pick. */
   function choose(i, id) {
     const st = S.state[i];
     if (st.chosen === id) return;
     if (st.pinned) return announce('This stack is pinned. Unpin it to swap frames.');
-    commit(i, { ...st, chosen: id }, 'Showing ' + nameOf(id) + ' as the chosen frame');
+    commit(i, { ...st, chosen: id }, 'Showing ' + nameOf(id) + ' as the chosen frame' + (S.cull && !st.picked ? '. Pick to keep it' : ''));
   }
   function undo() {
     const step = S.undo.pop();
@@ -933,11 +1320,11 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   /* Starts a browser download. The page cannot see whether the file was saved. */
   function exportDecisions() {
     clearError();
-    const doc = C.buildDecisions(S.stacks, S.state, S.sha, S.demo, new Date().toISOString());
+    const doc = C.buildDecisions(S.stacks, S.state, S.sha, S.demo, new Date().toISOString(), Boolean(S.cull));
     const blob = new Blob([C.serializeDecisions(doc)], { type: 'application/json' });
     if (blob.size > MAX_DECISIONS) return showError('Export stopped. The decisions would be too large to reopen.');
     const url = URL.createObjectURL(blob);
-    const a = h('a', { href: url, download: 'framedex-decisions-' + (S.demo ? 'demo-' : '') + S.sha.slice(0, 12) + '.json' });
+    const a = h('a', { href: url, download: 'framedex-' + (S.cull ? 'cull-' : '') + 'decisions-' + (S.demo ? 'demo-' : '') + S.sha.slice(0, 12) + '.json' });
     document.body.append(a);
     a.click();
     a.remove();
@@ -959,6 +1346,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   const ratingText = (s) => (s.source === 'none' ? 'Unrated' : (s.source === 'editor' ? 'Editor ' : 'Model ') + s.rating);
   function groupText(s, count) {
     if (!s.group) return null;
+    if (count === 1) return (KIND[s.group.kind] || 'Group') + ' member, on its own';
     if (s.group.kind === 'raw_jpeg') return count === 2 ? 'RAW + JPEG pair' : 'RAW + JPEG, ' + count + ' files';
     return (KIND[s.group.kind] || 'Group') + ' of ' + count;
   }
@@ -973,20 +1361,58 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   }
 
   // ---- rendering ---------------------------------------------------------
+  function offlineBox(name, status, big) {
+    const [mark, why] = OFFLINE[status] || OFFLINE.offline;
+    return h('div', { class: 'offline', role: 'img', 'aria-label': name + '. ' + why },
+      h('span', { class: 'offline-mark', 'aria-hidden': 'true', text: mark }), big ? h('span', { class: 'offline-why', 'aria-hidden': 'true', text: why }) : null);
+  }
+  /* A preview that fails to draw later, for example because its file moved,
+     turns into a refused box and is no longer counted as shown. */
+  function broken(id, big) {
+    return (e) => {
+      const p = S.previews.get(id);
+      if (p && p.status === 'shown') S.previews.set(id, Object.assign({}, p, { status: 'undecodable', url: undefined }));
+      const box = e.target.closest('.frame');
+      if (box) { box.classList.remove('is-proxy'); box.replaceChildren(offlineBox(C.basename(id), 'undecodable', big)); }
+    };
+  }
+  /* What can be drawn for id itself. The demo tile or a decoded preview. */
+  function picture(id, alt, big) {
+    const cell = S.demo ? S.art.get(id) : null;
+    if (cell && plateUrl()) {
+      return h('div', { class: 'plate', 'data-c': cell[0], 'data-r': cell[1] },
+        h('img', { src: plateUrl(), alt, decoding: 'async', draggable: 'false' }));
+    }
+    const p = S.previews.get(id);
+    if (p && p.status === 'shown' && p.url) return h('img', { src: p.url, alt, decoding: 'async', draggable: 'false', onerror: broken(id, big) });
+    return null;
+  }
   function frame(id, big) {
     const cell = S.demo ? S.art.get(id) : null;
     const p = S.previews.get(id) || { status: 'offline' };
     const name = C.basename(id);
-    if (cell && plateUrl()) {
-      return h('div', { class: 'frame' }, h('div', { class: 'plate', 'data-c': cell[0], 'data-r': cell[1] },
-        h('img', { src: plateUrl(), alt: 'Synthetic demo frame ' + name + ', not a real photograph', decoding: 'async', draggable: 'false' })));
+    /* A RAW preview from a helper file. The id stays the RAW and the label never hides. */
+    if (p.rawPreview && p.status === 'shown') {
+      const helper = picture(id, 'RAW preview file ' + p.rawPreview + ' for RAW file ' + name + ', matched by name only. The RAW itself is not decoded', big);
+      if (helper) {
+        return h('div', { class: 'frame is-proxy' }, helper,
+          h('span', { class: 'proxy-tag', 'aria-hidden': 'true', title: 'Showing ' + p.rawPreview, text: big ? 'RAW preview · ' + p.rawPreview : 'RAW preview' }));
+      }
     }
-    if (p.url) {
-      return h('div', { class: 'frame' }, h('img', { src: p.url, alt: 'Chosen file named ' + name + ', matched by name only', decoding: 'async', draggable: 'false' }));
+    const own = picture(id, S.demo ? 'Synthetic demo frame ' + name + ', not a real photograph' : 'Chosen file named ' + name + ', matched by name only', big);
+    if (own) return h('div', { class: 'frame' }, own);
+    /* A RAW in an exact pair shows its JPEG, labelled as a proxy. The RAW id
+       stays the chosen frame. Its rating and decision are untouched. */
+    if (p.status === 'raw-proxy') {
+      const jpeg = C.basename(p.proxy);
+      const alt = 'JPEG proxy ' + jpeg + ' standing in for RAW file ' + name + '. The RAW itself is not decoded' + (S.demo ? '. Synthetic demo, not a real photograph' : '');
+      const proxy = picture(p.proxy, alt, big);
+      if (proxy) {
+        return h('div', { class: 'frame is-proxy' }, proxy,
+          h('span', { class: 'proxy-tag', 'aria-hidden': 'true', title: 'Showing ' + jpeg + ', the JPEG of this RAW pair', text: big ? 'JPEG proxy · ' + jpeg : 'JPEG proxy' }));
+      }
     }
-    const [mark, why] = OFFLINE[cell ? 'no-plate' : p.status] || OFFLINE.offline;
-    return h('div', { class: 'frame' }, h('div', { class: 'offline', role: 'img', 'aria-label': name + '. ' + why },
-      h('span', { class: 'offline-mark', 'aria-hidden': 'true', text: mark }), big ? h('span', { class: 'offline-why', 'aria-hidden': 'true', text: why }) : null));
+    return h('div', { class: 'frame' }, offlineBox(name, cell ? 'no-plate' : p.status, big));
   }
 
   function renderCard(i) {
@@ -994,7 +1420,9 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     const swapped = st.chosen !== s.id;
     const all = C.members(s);
     const changed = !same(st, base);
-    const stateText = [st.picked ? 'Picked' : 'Unpicked', st.pinned ? 'pinned' : null, swapped ? 'alternate chosen' : null, changed ? 'changed, not exported' : null].filter(Boolean).join(', ');
+    const cull = Boolean(S.cull), rescued = cull && st.picked && !S.sug.has(i);
+    const stateText = [st.picked ? (rescued ? 'Picked, rescued from outside the suggestions' : 'Picked') : cull ? 'Not picked' : 'Unpicked', st.pinned ? 'pinned' : null,
+      st.second ? 'flagged for a second look' : null, swapped ? 'alternate chosen' : null, changed ? 'changed, not exported' : null].filter(Boolean).join(', ');
     const d = describe(s, swapped);
     const stacked = all.length > 1;
 
@@ -1013,14 +1441,20 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
       changed ? h('span', { class: 'dot', 'aria-hidden': 'true', title: 'Changed, not exported' }) : null,
       h('span', { class: 'vh', id: 's-' + i, text: stateText }),
       h('div', { class: 'acts' },
+        cull ? h('button', { type: 'button', 'data-role': 'flag', 'aria-pressed': String(st.second), 'aria-label': st.second ? 'Flagged for a second look' : 'Flag for a second look',
+          title: st.second ? 'Second look. Remove the flag (S)' : 'Flag for a second look (S)', onclick: () => toggleSecond(i) }, icon('flag')) : null,
         h('button', { type: 'button', 'data-role': 'pin', 'aria-pressed': String(st.pinned), 'aria-label': st.pinned ? 'Pinned' : 'Pin', title: st.pinned ? 'Pinned. Unpin (P)' : 'Pin (P)', onclick: () => togglePin(i) }, icon('pin')),
-        h('button', { type: 'button', 'data-role': 'pick', disabled: st.pinned, 'aria-label': st.picked ? 'Unpick' : 'Pick again', title: st.pinned ? 'Pinned. Unpin to unpick' : st.picked ? 'Picked. Unpick (X)' : 'Unpicked. Pick again (X)', onclick: () => togglePick(i) }, icon(st.picked ? 'picked' : 'unpicked'))));
+        h('button', { type: 'button', 'data-role': 'pick', disabled: st.pinned, 'aria-label': st.picked ? 'Unpick' : cull ? 'Pick' : 'Pick again',
+          title: st.pinned ? 'Pinned. Unpin to unpick' : st.picked ? 'Picked. Unpick (X)' : cull ? 'Pick this frame (X)' : 'Unpicked. Pick again (X)', onclick: () => togglePick(i) }, icon(st.picked ? 'picked' : 'unpicked'))));
 
     const why = h('details', { class: 'why', open: S.why.has(i), ontoggle: (e) => { if (e.target.open) S.why.add(i); else S.why.delete(i); } },
       h('summary', { 'data-role': 'why' },
         h('span', { class: 'vh', text: 'Details. ' }),
         h('span', { class: 'meta' },
-          st.picked ? null : h('span', { class: 'out', text: 'Unpicked' }),
+          cull ? (rescued ? h('span', { class: 'rescued', text: 'Rescued' }) : st.picked ? h('span', { class: 'out', text: 'Picked' }) : null)
+            : st.picked ? null : h('span', { class: 'out', text: 'Unpicked' }),
+          cull && S.view !== 'suggested' && S.sug.has(i) ? h('span', { text: 'Suggested' }) : null,
+          st.second ? h('span', { class: 'caution', text: 'Second look' }) : null,
           swapped ? h('span', { class: 'caution', text: 'Alternate, judge by eye' }) : h('span', { class: s.source === 'editor' ? 'by-editor' : null, text: ratingText(s) }),
           stacked ? h('span', { text: groupText(s, all.length) }) : null,
           h('span', { text: s.time ? timeText(s.time) : 'Time unknown' })),
@@ -1028,7 +1462,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
       h('div', { class: 'why-body' },
         swapped ? h('p', { class: 'swap-note', text: 'Rating and text belong to the original pick ' + nameOf(s.id) + '. Judge this frame by eye.' }) : null,
         h('div', { class: 'desc' + (d.copied ? ' copied' : '') }, h('span', { class: 'lbl', text: d.label }), s.scene ? h('p', { text: s.scene }) : null),
-        h('div', {}, h('span', { class: 'lbl', text: 'Why it was suggested' }),
+        h('div', {}, h('span', { class: 'lbl', text: cull ? 'Evidence from the records' : 'Why it was suggested' }),
           h('ul', {}, s.evidence.length ? s.evidence.map((e) => h('li', { text: e })) : h('li', { text: 'No evidence recorded.' }))),
         s.time ? h('p', { class: 'fact', text: 'Recorded ' + s.time }) : null));
 
@@ -1041,12 +1475,16 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
       }, frame(id, false), h('span', { class: 'k' }, h('span', { class: 'n', text: n < 10 ? String(n) : '' }), h('span', { class: 'name', text: C.basename(id) }))))) : null;
 
     return h('article', {
-      class: 'card' + (st.picked ? '' : ' is-unpicked') + (st.pinned ? ' is-pinned' : '') + (changed ? ' is-changed' : ''),
+      // A whole shoot starts unpicked, so nothing is dimmed there. Picked stacks get an outline instead.
+      class: 'card' + (cull ? (st.picked ? ' is-picked' : '') : st.picked ? '' : ' is-unpicked') + (st.pinned ? ' is-pinned' : '')
+        + (st.second ? ' is-second' : '') + (rescued ? ' is-rescued' : '') + (changed ? ' is-changed' : ''),
       id: 'card-' + i, 'data-i': i, tabindex: '0', 'aria-labelledby': 't-' + i, 'aria-describedby': 's-' + i,
     }, stage, cap, why, alts);
   }
 
   function rerender(i, restoreCard) {
+    // A whole-shoot change can move a stack in or out of the view, so the page is drawn again.
+    if (S.cull) return renderCards(restoreCard && V.i < 0 ? i : undefined);
     const old = document.getElementById('card-' + i);
     if (!old) return renderCards();
     const act = document.activeElement;
@@ -1061,7 +1499,69 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     if (V.i >= 0) renderViewer(false);
   }
 
-  function renderCards() {
+  /* The stacks in screen order. A shortlist shows every stack. A whole shoot
+     shows the current view. */
+  function refreshList() {
+    S.list = S.cull ? C.viewList(S.view, S.cull.suggested, S.chrono, S.state, S.hidePicked) : S.stacks.map((_, i) => i);
+    const pages = Math.max(1, Math.ceil(S.list.length / PAGE));
+    S.page = Math.max(0, Math.min(S.page, pages - 1));
+    return pages;
+  }
+  /* One page of a whole shoot, at most PAGE cards. focusI asks for that
+     stack to get focus. A focused card that left the view hands focus to the
+     card now in its place, so keyboard work carries on where it was. */
+  function renderCull(focusI) {
+    const act = document.activeElement;
+    const card = act && act.closest ? act.closest('.card') : null;
+    const keep = card ? { i: Number(card.dataset.i), role: act === card ? null : act.dataset.role, pos: S.list.indexOf(Number(card.dataset.i)) } : null;
+    const pages = refreshList();
+    let target = focusI !== undefined ? focusI : keep ? keep.i : -1;
+    let at = target >= 0 ? S.list.indexOf(target) : -1;
+    if (at < 0 && keep && S.list.length) {
+      at = Math.min(Math.max(keep.pos, 0), S.list.length - 1);
+      target = S.list[at];
+    }
+    if (at >= 0) S.page = Math.floor(at / PAGE);
+    const slice = S.list.slice(S.page * PAGE, (S.page + 1) * PAGE);
+    $('#grid-photos').replaceChildren(...(slice.length ? slice.map(renderCard) : [h('p', { class: 'empty', text: C.emptyNote(S.view, S.chrono.length, S.cull.gaps.length) })]));
+    $('#pager').hidden = pages < 2;
+    $('#page-pos').textContent = slice.length ? (S.page * PAGE + 1).toLocaleString('en') + '–' + (S.page * PAGE + slice.length).toLocaleString('en') + ' of ' + S.list.length.toLocaleString('en') : '';
+    $('#page-prev').disabled = S.page === 0;
+    $('#page-next').disabled = S.page >= pages - 1;
+    const fresh = at >= 0 ? document.getElementById('card-' + target) : null;
+    if (fresh && (keep || focusI !== undefined)) {
+      const t = keep && keep.i === target && keep.role ? fresh.querySelector('[data-role="' + keep.role + '"]') : null;
+      (t && !t.disabled ? t : fresh).focus({ preventScroll: focusI === undefined });
+      if (focusI !== undefined) fresh.scrollIntoView({ block: 'nearest' });
+    } else if (keep && !slice.length) $('#views [aria-pressed="true"]').focus();
+    renderStatus();
+    if (V.i >= 0) renderViewer(false);
+  }
+  /* Move focus to place pos in the list, turning the page when needed. */
+  function goTo(pos) {
+    if (!S.list.length) return;
+    const n = Math.max(0, Math.min(S.list.length - 1, pos));
+    if (!S.cull) return focusCard(S.list[n]);
+    renderCull(S.list[n]);
+  }
+  function setView(view, byKey) {
+    if (!S.cull || !VIEW_NAME[view]) return;
+    S.view = view;
+    S.page = 0;
+    refreshList();
+    renderCull(byKey && S.list.length ? S.list[0] : undefined);
+    announce(VIEW_NAME[view] + '. ' + plural(S.list.length, 'stack', 'stacks') + '.');
+  }
+  function setPage(by) {
+    S.page += by;
+    renderCull();
+    $('#h-photos').scrollIntoView({ block: 'start' });
+    announce('Page ' + (S.page + 1) + '.');
+  }
+
+  function renderCards(focusI) {
+    if (S.cull) return renderCull(focusI);
+    refreshList();
     const act = document.activeElement;
     const card = act && act.closest ? act.closest('.card') : null;
     const keep = card ? { i: card.dataset.i, role: act === card ? null : act.dataset.role } : null;
@@ -1095,18 +1595,78 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     $('#attach-previews').disabled = !open || S.demo;
     $('#attach-previews').title = S.demo ? 'The demo uses its built-in synthetic print' : '';
     $('#clear-previews').disabled = !open || S.demo || !S.files.length;
-    $('#attach-hint').hidden = !open || S.demo || S.files.length > 0 || ![...S.previews.values()].some((r) => r.status === 'offline');
+    const hint = open && !S.demo && !S.files.length ? C.attachHint(S.previews) : null;
+    $('#attach-hint').hidden = !hint;
+    if (hint) $('#attach-hint span').textContent = hint;
+    if (S.cull) return renderSwitch();
     for (const key of ['photos', 'videos']) {
       const idx = S.stacks.map((s, i) => (s.section === key ? i : -1)).filter((i) => i >= 0);
       if (idx.length) $('#c-' + key).textContent = idx.filter((i) => S.state[i].picked).length + ' of ' + idx.length + ' picked';
     }
   }
 
+  /* The view switch, its counts and the coverage line of a whole shoot.
+     Counts come from the checked manifest and the current state only. */
+  function renderSwitch() {
+    const m = S.cull, c = C.viewCounts(m.suggested, S.chrono, S.state);
+    let rescued = 0;
+    S.state.forEach((st, i) => { if (st.picked && !S.sug.has(i)) rescued++; });
+    for (const v of C.VIEWS) {
+      $('#n-' + v).textContent = c[v].toLocaleString('en');
+      $('#views [data-view="' + v + '"]').setAttribute('aria-pressed', String(S.view === v));
+    }
+    const hide = $('#hide-picked');
+    hide.hidden = S.view !== 'all' || !S.chrono.length;
+    hide.setAttribute('aria-pressed', String(S.hidePicked));
+    $('#h-photos').firstChild.nodeValue = VIEW_NAME[S.view] + ' ';
+    $('#c-photos').textContent = plural(S.list.length, 'stack', 'stacks') + ' in this view · ' + c.picked.toLocaleString('en') + ' picked'
+      + (rescued ? ', ' + rescued.toLocaleString('en') + ' rescued' : '');
+    const total = m.inputRecords.toLocaleString('en');
+    $('#coverage-text').textContent = m.gaps.length
+      ? m.frames.toLocaleString('en') + ' of ' + total + ' submitted records ' + (m.frames === 1 ? 'is' : 'are') + ' on this sheet.'
+      : 'All ' + total + ' submitted ' + (m.inputRecords === 1 ? 'record is' : 'records are') + ' on this sheet.';
+    $('#show-gaps').textContent = 'See the ' + m.gaps.length.toLocaleString('en') + ' left out';
+    $('#show-gaps').hidden = !m.gaps.length;
+  }
+
+  /* Rows of a whole shoot that are not on the sheet, by file name and reason.
+     Shown in steps of GAP_STEP so a long list never renders at once. */
+  function renderGaps() {
+    const m = S.cull;
+    $('#gaps-panel').hidden = !m;
+    if (!m) return;
+    const by = new Map();
+    for (const g of m.gaps) by.set(g.reason, (by.get(g.reason) || 0) + 1);
+    $('#gaps-note').textContent = m.gaps.length
+      ? [...by].map(([k, n]) => k.replace(/_/g, ' ') + ' ' + n.toLocaleString('en')).join(', ') + '. Folders are left out. A duplicate names an id that also appears elsewhere.'
+      : 'Every input record is on the sheet.';
+    const shown = m.gaps.slice(0, S.gapShown);
+    $('#gap-list').replaceChildren(...shown.map((g) => h('li', { text: C.basename(g.id) + ' · ' + g.reason.replace(/_/g, ' ') })));
+    const more = m.gaps.length - shown.length;
+    $('#gaps-more').hidden = more <= 0;
+    $('#gaps-more').textContent = 'Show ' + Math.min(more, GAP_STEP) + ' more of ' + more.toLocaleString('en');
+  }
+
   /* Provenance and counts for the sheet details panel. */
   function renderOverview() {
-    const sum = S.summary;
     const rows = [];
     const add = (label, value) => rows.push(h('dt', { text: label }), h('dd', { text: String(value) }));
+    renderGaps();
+    if (S.cull) {
+      const m = S.cull;
+      const alts = m.frames - m.stacks.length;
+      add('Source', S.demo ? 'Built-in synthetic demo, not real media' : S.name || 'Opened manifest');
+      add('Kind', 'Whole-shoot cull manifest from python -m framedex.cull');
+      add('Stacks', plural(m.stacks.length, 'stack', 'stacks') + ' with ' + plural(alts, 'alternate', 'alternates') + ', ' + plural(m.frames, 'frame', 'frames') + ' in all');
+      add('Suggested', plural(m.suggested.length, 'stack', 'stacks') + ' from the metadata baseline');
+      add('Earlier rejects', m.stacks.filter((s) => s.rating === 'cull').length + ' on the sheet as evidence. They can be picked');
+      add('Left out', plural(m.gaps.length, 'submitted record', 'submitted records'));
+      add('Submitted records', m.inputRecords.toLocaleString('en') + ', equal to the frames plus the rows not on the sheet');
+      add('Coverage', 'Only the submitted records. Nothing here says what else is on a drive or which moments matter');
+      add('Manifest fingerprint', S.sha.slice(0, 12));
+      return $('#overview').replaceChildren(...rows);
+    }
+    const sum = S.summary;
     add('Source', S.demo ? 'Built-in synthetic demo, not real media' : S.name || 'Opened shortlist');
     for (const b of sum.blocks) {
       if (b.returned === null) continue;
@@ -1127,12 +1687,23 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     const open = Boolean(S.sha);
     $('#welcome').hidden = open && !S.demo;
     $('#sheet').hidden = !open;
-    $('#intro-title').textContent = S.demo ? 'Migration in August' : 'Review one shoot';
+    const cull = open && Boolean(S.cull);
+    $('#intro-title').textContent = S.demo ? (cull ? 'Migration in August, the whole shoot' : 'Migration in August') : 'Review one shoot';
+    $('#demo-note').textContent = cull
+      ? 'Suggested is a first pass. All has every stack, including a giraffe at sunset it missed. Pick with the circle (X). Flag a second look with the flag (S).'
+      : 'Select a photo and press Enter, or tap its expand icon, to compare frames. Pick the moment you’d keep.';
     $('#demo-note').hidden = !S.demo;
     $('#intro-empty').hidden = S.demo;
     $('#demo-badge').hidden = !S.demo;
-    $('#sheet-name').textContent = !open || S.demo ? 'Contact sheet' : S.name || 'Shortlist';
+    $('#sheet-name').textContent = !open || S.demo ? 'Contact sheet' : S.name || (cull ? 'Manifest' : 'Shortlist');
     $('#preview-note').hidden = true;
+    $('#sheet').classList.toggle('cull', cull);
+    $('#switch').hidden = !cull;
+    $('#coverage').hidden = !cull;
+    $('#pager').hidden = true;
+    $('#sec-videos').hidden = cull;
+    $('#v-flag').hidden = !cull;
+    if (!cull) $('#h-photos').firstChild.nodeValue = 'Photos ';
     if (open) { renderOverview(); renderCards(); }
     renderStatus();
   }
@@ -1142,6 +1713,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     if (!S.stacks[i]) return;
     const d = $('#viewer');
     V.i = i;
+    V.anchor = Math.max(0, S.list.indexOf(i));
     if (!d.open) { if (d.showModal) d.showModal(); else d.setAttribute('open', ''); }
     renderViewer(true);
   }
@@ -1151,9 +1723,12 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     if (d.open) { if (d.close) d.close(); else d.removeAttribute('open'); }
     if (refocus && i >= 0) focusCard(i);
   }
+  /* Steps follow the list on screen. A stack that just left the view, for
+     example by a pick while Hide picked is on, steps to its old neighbours. */
   function stepViewer(by, keepFocus) {
-    const n = V.i + by;
-    if (V.i < 0 || n < 0 || n >= S.stacks.length) return;
+    if (V.i < 0) return;
+    const n = C.neighbour(S.list, V.i, V.anchor, by);
+    if (n < 0) return;
     V.i = n;
     renderViewer(!keepFocus);
   }
@@ -1176,17 +1751,26 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     const act = document.activeElement;
     const role = act && d.contains(act) && act.dataset ? act.dataset.role : null;
     d.classList.toggle('is-pinned', st.pinned);
-    $('#v-pos').textContent = (i + 1) + ' / ' + S.stacks.length;
+    const at = S.list.indexOf(i);
+    if (at >= 0) V.anchor = at;
+    $('#v-pos').textContent = at >= 0 ? (at + 1) + ' / ' + S.list.length : 'Left this view';
     $('#v-title').textContent = nameOf(st.chosen);
-    $('#v-meta').textContent = [S.demo ? 'Synthetic demo' : null, st.picked ? null : 'Unpicked', swapped ? 'Alternate, judge by eye' : ratingText(s),
-      groupText(s, all.length), s.time ? timeText(s.time) : 'Time unknown'].filter(Boolean).join('  ·  ');
-    $('#v-prev').disabled = i === 0;
-    $('#v-next').disabled = i === S.stacks.length - 1;
+    const cull = Boolean(S.cull), rescued = cull && st.picked && !S.sug.has(i);
+    $('#v-meta').textContent = [S.demo ? 'Synthetic demo' : null, cull ? VIEW_NAME[S.view] : null,
+      cull ? (rescued ? 'Rescued' : st.picked ? 'Picked' : null) : st.picked ? null : 'Unpicked', st.second ? 'Second look' : null,
+      swapped ? 'Alternate, judge by eye' : ratingText(s), groupText(s, all.length), s.time ? timeText(s.time) : 'Time unknown'].filter(Boolean).join('  ·  ');
+    $('#v-prev').disabled = C.neighbour(S.list, i, V.anchor, -1) < 0;
+    $('#v-next').disabled = C.neighbour(S.list, i, V.anchor, 1) < 0;
+    const flag = $('#v-flag');
+    if (cull) {
+      flag.setAttribute('aria-pressed', String(Boolean(st.second)));
+      flag.replaceChildren(icon('flag'), st.second ? 'Second look' : 'Flag');
+    }
     const pin = $('#v-pin'), pick = $('#v-pick');
     pin.setAttribute('aria-pressed', String(st.pinned));
     pin.replaceChildren(icon('pin'), st.pinned ? 'Pinned' : 'Pin');
     pick.disabled = st.pinned;
-    pick.replaceChildren(icon(st.picked ? 'picked' : 'unpicked'), st.picked ? 'Unpick' : 'Pick again');
+    pick.replaceChildren(icon(st.picked ? 'picked' : 'unpicked'), st.picked ? 'Unpick' : cull ? 'Pick' : 'Pick again');
     grid.replaceChildren(...all.map((id, n) => h('button', {
       type: 'button', class: 'v-frame', 'data-role': 'v-alt-' + n, 'aria-pressed': String(st.chosen === id),
       'aria-label': (n === 0 ? 'Original pick ' : 'Alternate ' + n + ' ') + nameOf(id),
@@ -1211,6 +1795,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); stepViewer(e.key === 'ArrowRight' ? 1 : -1, false); }
     else if (e.key === 'x' || e.key === 'X') { e.preventDefault(); togglePick(i); }
     else if (e.key === 'p' || e.key === 'P') { e.preventDefault(); togglePin(i); }
+    else if ((e.key === 's' || e.key === 'S') && S.cull) { e.preventDefault(); toggleSecond(i); }
     else if (/^[0-9]$/.test(e.key)) {
       const id = C.members(S.stacks[i])[Number(e.key)];
       if (id) { e.preventDefault(); choose(i, id); }
@@ -1239,7 +1824,14 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   function columns(grid) {
     return getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length || 1;
   }
+  /* Focus stack i. On a whole shoot this turns to its page, or to the stack
+     now in its place when it left the view while the larger view was open. */
   function focusCard(i) {
+    if (S.cull) {
+      if (S.list.includes(i)) return renderCull(i);
+      if (S.list.length) renderCull(S.list[Math.min(V.anchor, S.list.length - 1)]);
+      return;
+    }
     const n = Math.max(0, Math.min(S.stacks.length - 1, i));
     const el = document.getElementById('card-' + n);
     if (el) { el.focus(); el.scrollIntoView({ block: 'nearest' }); }
@@ -1249,12 +1841,14 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     if (!card || e.altKey || e.ctrlKey || e.metaKey) return;
     const i = Number(card.dataset.i);
     const cols = columns(card.parentElement);
-    const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: cols, ArrowUp: -cols, Home: -1e9, End: 1e9 }[e.key];
-    if (step !== undefined) { e.preventDefault(); return focusCard(i + step); }
+    const jump = S.cull ? PAGE : 0;
+    const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: cols, ArrowUp: -cols, Home: -1e9, End: 1e9, PageDown: jump || undefined, PageUp: -jump || undefined }[e.key];
+    if (step !== undefined) { e.preventDefault(); return goTo(S.list.indexOf(i) + step); }
     const onCard = e.target === card;
     if (e.key === 'Enter' && onCard) { e.preventDefault(); openViewer(i); }
     else if (e.key === 'x' || e.key === 'X' || (e.key === ' ' && onCard)) { e.preventDefault(); togglePick(i); }
     else if (e.key === 'p' || e.key === 'P') { e.preventDefault(); togglePin(i); }
+    else if ((e.key === 's' || e.key === 'S') && S.cull) { e.preventDefault(); toggleSecond(i); }
     else if (/^[0-9]$/.test(e.key)) {
       const id = C.members(S.stacks[i])[Number(e.key)];
       if (id) { e.preventDefault(); choose(i, id); }
@@ -1268,7 +1862,21 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     const z = e.key === 'z' || e.key === 'Z';
     if (z && !e.shiftKey && !e.altKey && S.sha) { e.preventDefault(); return undo(); }
     if (V.i >= 0) return onViewerKey(e);
-    if (e.key === '?' && !e.altKey && !e.ctrlKey && !e.metaKey) { e.preventDefault(); openInfo(); }
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.key === '?') { e.preventDefault(); openInfo(); }
+    else if (!S.cull || !S.sha) return;
+    else if (e.key === 'v' || e.key === 'V') { e.preventDefault(); setView(C.VIEWS[(C.VIEWS.indexOf(S.view) + 1) % C.VIEWS.length], true); }
+    else if ((e.key === 'h' || e.key === 'H') && S.view === 'all') { e.preventDefault(); toggleHidePicked(); }
+    else if ((e.key === 'PageDown' || e.key === 'PageUp') && !(e.target.closest && e.target.closest('.card'))) {
+      const by = e.key === 'PageDown' ? 1 : -1;
+      if (S.page + by >= 0 && S.page + by < Math.ceil(S.list.length / PAGE)) { e.preventDefault(); setPage(by); }
+    }
+  }
+  function toggleHidePicked() {
+    if (!S.chrono.length) return; // nothing to hide in an empty shoot
+    S.hidePicked = !S.hidePicked;
+    renderCull();
+    announce((S.hidePicked ? 'Picked stacks hidden. ' : 'Picked stacks shown. ') + plural(S.list.length, 'stack', 'stacks') + ' in view.');
   }
 
   // ---- wiring ------------------------------------------------------------
@@ -1282,21 +1890,27 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     });
   }
   /* Files dropped on the page take the same paths as chosen files. A JSON file
-     opens as a shortlist. JPEG and PNG files attach as previews. Folders are
-     never read. Handling the drop also stops the browser from leaving the page. */
+     opens as a shortlist. JPEG and PNG files attach as previews. A JSON
+     dropped with other files opens nothing and says so. Other files dropped
+     with previews are counted in a message. Folders are never read. Handling
+     the drop also stops the browser from leaving the page. */
   const hasFiles = (e) => Boolean(e.dataTransfer) && [...e.dataTransfer.types].includes('Files');
   async function onDrop(e) {
     if (!hasFiles(e)) return;
     e.preventDefault();
     if ($('#info').open) return;
     const files = [...e.dataTransfer.files];
-    const json = files.find((f) => /\.json$/i.test(f.name));
+    const drop = C.classifyDrop(files.map((f) => f.name));
     const pictures = files.filter((f) => /\.(jpe?g|png)$/i.test(f.name));
     try {
-      if (json) await openShortlist(json);
-      else if (pictures.length && S.sha && !S.demo) await attachPreviews(pictures);
-      else if (pictures.length) showError('Open your shortlist first. Previews attach to a shortlist, not to the demo.');
-      else showError('Drop a shortlist JSON, or JPEG and PNG previews once a shortlist is open.');
+      if (drop.kind === 'mixed') showError('Nothing was opened. Drop the shortlist JSON on its own, then drop the previews.');
+      else if (drop.kind === 'several-json') showError('Nothing was opened. Drop one shortlist JSON at a time.');
+      else if (drop.kind === 'shortlist') await openShortlist(files[0]);
+      else if (drop.kind === 'previews' && !(S.sha && !S.demo)) showError('Open your shortlist first. Previews attach to a shortlist, not to the demo.');
+      else if (drop.kind === 'previews') {
+        await attachPreviews(pictures);
+        if (drop.other) showError(drop.other + ' dropped file' + (drop.other === 1 ? ' was' : 's were') + ' not JPEG or PNG and ' + (drop.other === 1 ? 'was' : 'were') + ' skipped. Only JPEG and PNG previews attach.');
+      } else showError('Drop a shortlist JSON, or JPEG and PNG previews once a shortlist is open.');
     } catch (err) { showError(FAILED); }
   }
 
@@ -1304,6 +1918,13 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   $('#open-shortlist').addEventListener('click', () => $('#shortlist-input').click());
   $('#welcome-open').addEventListener('click', () => $('#shortlist-input').click());
   $('#load-demo').addEventListener('click', () => openDemo(false));
+  $('#load-demo-v1').addEventListener('click', () => openDemo(false, true));
+  $('#views').addEventListener('click', (e) => { const b = e.target.closest('[data-view]'); if (b) setView(b.dataset.view, false); });
+  $('#hide-picked').addEventListener('click', toggleHidePicked);
+  $('#page-prev').addEventListener('click', () => setPage(-1));
+  $('#page-next').addEventListener('click', () => setPage(1));
+  $('#show-gaps').addEventListener('click', () => { openInfo(); $('#gaps-title').scrollIntoView({ block: 'start' }); });
+  $('#gaps-more').addEventListener('click', () => { S.gapShown += GAP_STEP; renderGaps(); });
   $('#open-decisions').addEventListener('click', () => $('#decisions-input').click());
   $('#attach-previews').addEventListener('click', () => $('#preview-input').click());
   $('#attach-inline').addEventListener('click', () => $('#preview-input').click());
@@ -1330,6 +1951,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
 
   $('#v-prev').addEventListener('click', () => stepViewer(-1, true));
   $('#v-next').addEventListener('click', () => stepViewer(1, true));
+  $('#v-flag').addEventListener('click', () => { if (V.i >= 0) toggleSecond(V.i); });
   $('#v-pin').addEventListener('click', () => { if (V.i >= 0) togglePin(V.i); });
   $('#v-pick').addEventListener('click', () => { if (V.i >= 0) togglePick(V.i); });
   $('#v-close').addEventListener('click', () => closeViewer(true));

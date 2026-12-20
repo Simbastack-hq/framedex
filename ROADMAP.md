@@ -32,8 +32,11 @@ These are the implemented first increment of step 1 below. They are command-line
 |---|---|---|
 | Turn `fdx-query --json` into a ranked, explained shortlist with alternates stacked and editor culls removed | `fdx-selects` | [docs/selects.md](docs/selects.md) |
 | Score saved picker results against hand labels, including queries that should find nothing | `python -m framedex.edit_eval` | [docs/evaluation.md](docs/evaluation.md) |
+| Put every reviewable photo stack of one shoot in one opt-in file that names every row left out | `python -m framedex.cull` | [docs/cull.md](docs/cull.md) |
+| Review that file offline under Suggested, Second look, All and Picked, with JPEG previews you attach yourself | `tools/contact-sheet.html` | [docs/contact-sheet.md](docs/contact-sheet.md) |
+| Make small upright JPEG previews of the RAW files in one folder you choose, into a new folder | `python -m framedex.cull_previews` | [docs/cull-previews.md](docs/cull-previews.md) |
 
-Both run locally with no network and no model, add no dependencies and leave existing commands unchanged. `fdx-selects` ranks by metadata only and cannot judge composition. It becomes released when a tagged version ships it.
+All run locally with no network and no model, add no dependencies and leave existing commands unchanged. The RAW preview step needs the existing `images` extra and `exiftool`. `fdx-selects` and `python -m framedex.cull` rank by metadata only and cannot judge composition. Nothing picks or rejects frames for you, and the ranking can miss good frames. Each becomes released when a tagged version ships it.
 
 ## Experiments
 

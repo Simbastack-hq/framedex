@@ -45,11 +45,20 @@ You can also rate files from an MCP host. No release picks a shortlist, cuts a R
 
 ## Unreleased, source only
 
-The source tree after v0.2 holds two experiments that are in no release yet and may change. `fdx-selects` builds an explained shortlist from `fdx-query --json` ([guide](docs/selects.md)). It ranks by metadata only and never looks at pixels. `python -m framedex.edit_eval` scores a picker against labels you wrote by hand ([guide](docs/evaluation.md)). Progress is tracked in [issue #32](https://github.com/Simbastack-hq/framedex/issues/32).
+The source tree after v0.2 holds experiments that are in no release yet and may change. `fdx-selects` builds an explained shortlist from `fdx-query --json` ([guide](docs/selects.md)). It ranks by metadata only and never looks at pixels. `python -m framedex.edit_eval` scores a picker against labels you wrote by hand ([guide](docs/evaluation.md)). Progress is tracked in [issue #32](https://github.com/Simbastack-hq/framedex/issues/32).
 
 ```bash
 # Source install only. August 2024 photos and clips tagged "migration", ranked and explained.
 fdx-query /Volumes/SSD-2024 --json | fdx-selects --month 2024-08 --keyword migration
+```
+
+A whole-shoot review is opt-in and experimental too. `python -m framedex.cull` puts every reviewable photo stack from unfiltered `fdx-query --json` records into one file and names every row it left out ([guide](docs/cull.md)). Open `tools/contact-sheet.html`, load that file and review it under Suggested, Second look, All and Picked ([guide](docs/contact-sheet.md)). The page never opens a path on disk, so you attach JPEG previews yourself. For RAW files, `python -m framedex.cull_previews` can make small previews from one folder you choose into a new folder ([guide](docs/cull-previews.md)). Nothing is picked or rejected for you. Suggestions come from metadata, say nothing about artistic quality and can miss good frames.
+
+```bash
+# Source install only. Whole shoot, then optional RAW previews.
+fdx-query /Volumes/SSD-2024 --json > records.json
+python -m framedex.cull --photos 100 < records.json > shoot.json
+python -m framedex.cull_previews /Volumes/SSD-2024/2024-08-shoot --output ~/fdx-previews/2024-08-shoot
 ```
 
 ## Privacy in brief
@@ -70,6 +79,7 @@ The README covers the core workflow. Deeper or edge-case topics live in `docs/`:
 - **[Troubleshooting](docs/troubleshooting.md)**: common errors and their fixes.
 - **[fdx-mcp](docs/mcp.md)**: serve an indexed archive to Claude Desktop, LM Studio, or any MCP host; the tool contract, host setup, what leaves the machine.
 - **[Selects](docs/selects.md)** (experimental, unreleased). Turn `fdx-query --json` into an explained shortlist with `fdx-selects`.
+- **[Cull manifest](docs/cull.md)** and **[RAW previews](docs/cull-previews.md)** (experimental, unreleased). Review a whole shoot on the contact sheet.
 - **[Retrieval evaluation](docs/evaluation.md)** (experimental, unreleased). Score a picker against hand labels with `python -m framedex.edit_eval`.
 
 ## Install

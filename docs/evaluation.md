@@ -23,7 +23,7 @@ The document is one JSON object with these fields.
 - `labels` is a nonempty list with one entry per query.
 - `results` has exactly one entry for each labelled query. A missing or extra query ID is an error.
 
-Every ID is a pseudonym of up to 64 letters, digits, dots, dashes, colons or underscores. Spaces and slashes are rejected so file paths cannot slip in.
+Every ID is up to 64 ASCII letters, digits, dots, dashes, colons or underscores, and the first character must be an ASCII letter or digit. Spaces and slashes are rejected so full file paths cannot slip in. The grammar alone cannot make an ID anonymous: a bare file name such as `IMG_0412.CR3` or a person's name still passes. Choosing pseudonyms is up to you.
 
 The document must be UTF-8. These are rejected with exit code 2.
 

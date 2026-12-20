@@ -20,7 +20,7 @@ import argparse
 import json
 import re
 import sys
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import PurePath
@@ -159,20 +159,39 @@ def select(
     candidates: list[_Candidate] = []
     groups: dict[tuple[str, str], list[tuple[str, dict[str, Any]]]] = {}
     dup_notes: dict[str, list[str]] = {}
-    # Ids where any copy carries group.incomplete, and the folder-scoped group
-    # keys named by any valid copy of such an id. The indexer sets the flag
-    # while a group is being re-assessed, so every copy's fields may be stale,
-    # whichever copy wins deduplication.
-    incomplete: set[str] = set()
-    incomplete_keys: set[tuple[str, str]] = set()
+    # 1a. Interrupted re-assessments, closed transitively before deduplication.
+    #     A bipartite graph links each id to every folder-scoped group key that
+    #     ANY valid copy of it names. Any copy carrying group.incomplete seeds
+    #     its id, and everything reachable from a seed is tainted, whichever
+    #     copy would later win deduplication. Breadth first, no recursion, each
+    #     id and key visited once, so the walk is linear in memberships.
+    id_keys: dict[str, set[tuple[str, str]]] = {}
+    key_ids: dict[tuple[str, str], set[str]] = {}
+    queue: deque[str] = deque()
+    for ident in sorted(rows):
+        parent = str(PurePath(ident).parent)
+        for copy in rows[ident]:
+            cg = copy.get("group")
+            if isinstance(cg, dict) and _valid_group(cg):
+                key = (parent, str(cg["id"]))
+                id_keys.setdefault(ident, set()).add(key)
+                key_ids.setdefault(key, set()).add(ident)
+        if any(_incomplete(c.get("group")) for c in rows[ident]):
+            queue.append(ident)
+    tainted: set[str] = set(queue)
+    seen_keys: set[tuple[str, str]] = set()
+    while queue:
+        for key in id_keys.get(queue.popleft(), ()):
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            for other in key_ids[key]:
+                if other not in tainted:
+                    tainted.add(other)
+                    queue.append(other)
+
     for ident in sorted(rows):
         copies = sorted(rows[ident], key=_caution_key)
-        if any(_incomplete(c.get("group")) for c in copies):
-            incomplete.add(ident)
-            parent = str(PurePath(ident).parent)
-            for copy in copies:
-                if _valid_group(copy.get("group")):
-                    incomplete_keys.add((parent, str(copy["group"]["id"])))
         rec = copies[0]
         for _ in copies[1:]:
             omit(ident, "duplicate_path")
@@ -181,7 +200,8 @@ def select(
                 f"{len(copies)} rows for this id, the most cautious was used"
             ]
         g = rec.get("group")
-        if g is None and ident in incomplete:
+        if ident in tainted:
+            # Once per id. The winning row holds any editor cull among copies.
             editor_cull = rec.get("user_rating") == "cull"
             omit(ident, "editor_cull" if editor_cull else "group_incomplete")
         elif g is None:
@@ -198,11 +218,8 @@ def select(
     for key, members in groups.items():
         gid = key[1]
         culled = {i for i, r in members if r.get("user_rating") == "cull"}
-        if key in incomplete_keys or any(i in incomplete for i, _ in members):
-            # An interrupted re-assessment. No member is trusted as evidence.
-            for ident, _ in members:
-                omit(ident, "editor_cull" if ident in culled else "group_incomplete")
-            continue
+        # Tainted ids never reach here, and every member of a tainted key is
+        # itself tainted, so these groups are all complete.
         primaries = [m for m in members if m[1]["group"]["primary"]]
         if len(primaries) != 1:
             reason = "group_primary_missing" if not primaries else "group_ambiguous"

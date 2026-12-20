@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import itertools
 import json
 from pathlib import Path
 from typing import Any
@@ -343,6 +344,75 @@ def test_incomplete_alternate_in_another_group_suppresses_both(reverse: bool) ->
     }
 
 
+@pytest.mark.parametrize("order", list(itertools.permutations(range(3))))
+def test_alternate_copy_in_incomplete_group_suppresses_ungrouped_winner(
+    order: tuple[int, ...],
+) -> None:
+    """Id /d/a is a plain alternate in incomplete burst b, and a stronger
+    ungrouped editor-keep copy wins deduplication. It is still left out."""
+    core = [
+        rec("/d/p.jpg", group={**g("b", True), "incomplete": True}),
+        rec("/d/a.jpg", group=g("b", False)),
+        rec("/d/a.jpg", user_rating="keep"),
+    ]
+    # The same group id in another folder is another, complete group.
+    safe = [rec("/e/p.jpg", group=g("b", True)), rec("/e/a.jpg", group=g("b", False))]
+    out = selects.select([core[i] for i in order] + safe)
+    assert ids(out) == ["/e/p.jpg"]
+    assert out["photos"][0]["alternates"] == ["/e/a.jpg"]
+    assert out["omitted"] == [
+        {"id": "/d/a.jpg", "reason": "duplicate_path"},
+        {"id": "/d/a.jpg", "reason": "group_incomplete"},
+        {"id": "/d/p.jpg", "reason": "group_incomplete"},
+    ]
+    assert out["summary"]["omitted_by_reason"] == {
+        "duplicate_path": 1,
+        "group_incomplete": 2,
+    }
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_incomplete_spreads_through_overlapping_groups_with_a_cycle(
+    reverse: bool,
+) -> None:
+    """k1 -> x -> k2 -> y -> k3 -> z -> k1 is a cycle. Every id reachable from
+    the incomplete primary is left out once, an editor cull keeps its reason,
+    and unconnected groups in the same or another folder survive."""
+    records = [
+        rec("/m/p1.jpg", group={**g("k1", True), "incomplete": True}),
+        rec("/m/x.jpg", group=g("k1", False)),
+        rec("/m/x.jpg", group=g("k2", False)),
+        rec("/m/p2.jpg", group=g("k2", True)),
+        rec("/m/y.jpg", group=g("k2", False)),
+        rec("/m/y.jpg", group=g("k3", True), user_rating="cull"),
+        rec("/m/z.jpg", group=g("k3", False)),
+        rec("/m/z.jpg", group=g("k1", False)),
+        rec("/m/w.jpg", group=g("k3", False)),
+        rec("/m/w.jpg", user_rating="keep"),
+        rec("/m/q.jpg", group=g("k4", True)),
+        rec("/m/r.jpg", group=g("k4", False)),
+        rec("/n/p1.jpg", group=g("k1", True)),
+    ]
+    out = selects.select(records[::-1] if reverse else records)
+    assert ids(out) == ["/m/q.jpg", "/n/p1.jpg"]
+    assert out["photos"][0]["alternates"] == ["/m/r.jpg"]
+    assert reasons(out) == {
+        "/m/p1.jpg": "group_incomplete",
+        "/m/x.jpg": "group_incomplete",
+        "/m/p2.jpg": "group_incomplete",
+        "/m/y.jpg": "editor_cull",
+        "/m/z.jpg": "group_incomplete",
+        "/m/w.jpg": "group_incomplete",
+    }
+    unique = [o["id"] for o in out["omitted"] if o["reason"] != "duplicate_path"]
+    assert sorted(unique) == sorted(set(unique))
+    assert out["summary"]["omitted_by_reason"] == {
+        "duplicate_path": 4,
+        "editor_cull": 1,
+        "group_incomplete": 5,
+    }
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 def test_editor_cull_on_any_duplicate_wins(reverse: bool) -> None:
     records = [
@@ -447,6 +517,28 @@ def test_real_query_output_from_synthetic_sidecars(tmp_path: Path) -> None:
     assert "legacy" in " ".join(out["videos"][0]["evidence"])
     assert reasons(out) == {str(root / "2024-08/IMG_2.jpg"): "editor_cull"}
     assert out["summary"]["not_matching_filters"] == 1
+
+
+@pytest.mark.parametrize("value", [".nan", ".inf", "-.inf"])
+def test_one_non_finite_yaml_number_rejects_the_whole_stream(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any, value: str
+) -> None:
+    """fdx-query --json emits NaN or Infinity for a YAML .nan or .inf. One
+    such number anywhere rejects the entire stream, valid records included."""
+    from framedex.query import Filters, run_query
+
+    for name, extra in (("ok", ""), ("bad", f"duration: {value}\n")):
+        rel = f"2024-08/{name}.jpg"
+        (tmp_path / "2024-08").mkdir(exist_ok=True)
+        (tmp_path / rel).write_bytes(b"")
+        (tmp_path / f"{rel}.description.md").write_text(
+            f"---\nfile: {name}.jpg\npath: {rel}\nmedia_type: image\n"
+            f"rating: keep\n{extra}---\n\n## Description\n\n"
+        )
+    stdin = json.dumps(run_query(tmp_path, Filters()).records, indent=2, default=str)
+    assert "NaN" in stdin or "Infinity" in stdin
+    code, out, err = run_cli(monkeypatch, capsys, stdin)
+    assert code == 2 and out == "" and err.startswith("error: stdin rejected")
 
 
 def test_deterministic_regardless_of_input_order() -> None:

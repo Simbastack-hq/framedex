@@ -2,7 +2,8 @@
 
 Experimental and unreleased. `fdx-selects` is in the source tree after v0.2 and is not part of a tagged release. Install from source to try it, and expect the output format to change. Progress is tracked in [issue #32](https://github.com/Simbastack-hq/framedex/issues/32).
 
-`fdx-selects` turns the output of `fdx-query --json` into a short list of photos and clips to review.
+`fdx-selects` turns the output of `fdx-query --json` into a candidate report: a short list of photos and clips to review.
+It is not a per-file account of the archive. Some inputs are named in `omitted`, others are only counted and some are not mentioned at all, as described under [What is left out](#what-is-left-out).
 It reads only the JSON on stdin.
 It never opens a path in that JSON, writes no files and makes no network or model calls.
 
@@ -33,6 +34,9 @@ The input must be a JSON array in UTF-8. These exit with code 2 and print nothin
 - Lists and objects nested more than 64 levels deep
 - Any top-level value other than an array
 
+Rejection is all or nothing. One bad value anywhere rejects the whole stream, valid records included.
+This includes a single sidecar with `.nan` or `.inf` in its YAML: `fdx-query --json` writes that as `NaN` or `Infinity`, and `fdx-selects` then exits with code 2 and returns no shortlist at all. Fix or narrow the query to skip that sidecar and run again.
+
 The error names the problem and never repeats a path or other value from the input.
 
 ## How items are ranked
@@ -48,11 +52,15 @@ A model rating is the indexer's `rating`.
 Inside each tier items sort by the recorded time text, then by id.
 Items with an unknown time come last in their tier.
 The same records always give the same output, whatever their order. The one exception is that entries without a usable id are named by their position.
+The ranking orders candidates for review. It is not meant to account for every file.
 
 ## What is left out
 
-Every left-out item appears in `omitted` with a reason.
-`summary.omitted_by_reason` counts them.
+Items are left out in three ways.
+
+- Named in `omitted` with a reason from the table below. `summary.omitted_by_reason` counts those entries. Each id appears once with its reason, plus one `duplicate_path` entry per extra row.
+- Counted only. Candidates that miss `--month` or `--keyword` add to `summary.not_matching_filters`, and ranked items past `--photos` or `--videos` add to `not_shown_over_limit`. Neither is named.
+- Not mentioned. Alternates leave with their group's pick. When a valid pick is later omitted (for example `model_cull`, `unknown_date` or `unknown_media_type`), misses a filter or falls past the limit, its alternates are not listed anywhere, in `omitted` or the counts. Group problems found before a pick is chosen (`group_incomplete`, `group_primary_missing`, `group_ambiguous`, `group_primary_culled`) still name every member.
 
 | Reason | Why |
 |---|---|
@@ -64,7 +72,7 @@ Every left-out item appears in `omitted` with a reason.
 | `no_identifier` | No usable `path`, and not a Photos asset with a sidecar path. |
 | `unknown_media_type` | `media_type` is set to something other than `image` or `video`. |
 | `malformed_group` | The `group` field lacks a usable `id` or a true or false `primary`. |
-| `group_incomplete` | A member of the group carries `group.incomplete`, which the indexer sets while it re-assesses a group. The whole group is left out until a later run finishes it. This also applies when the row kept for a repeated id has no group or names another group. A member the editor culled is still listed as `editor_cull`. |
+| `group_incomplete` | The id is connected to a row carrying `group.incomplete`, which the indexer sets while it re-assesses a group. See below. Left out until a later run finishes the group. An id the editor culled is still listed as `editor_cull`. |
 | `group_primary_missing` | The group's primary is not in the input. No primary is invented. |
 | `group_ambiguous` | More than one member claims to be the primary. |
 | `group_primary_culled` | The editor culled the primary and kept no other frame. |
@@ -94,7 +102,7 @@ The pick is the group primary.
 If the editor kept another frame in the group, that frame becomes the pick and its evidence notes that its assessment was copied from the primary.
 The other members are listed in `alternates` unless the editor culled them.
 Members that fdx-query did not return are not listed.
-If any member, or any repeated row of a member, has `group.incomplete` set to anything other than false, the indexer was interrupted mid re-assessment. The whole group is omitted as `group_incomplete` and no member is used as a pick or an alternate. That holds even when the row kept for that id has no group or names a different group in the same folder: the id is left out, and so is every group any of its rows names. Re-run the indexer on that folder to finish it.
+If any row has `group.incomplete` set to anything other than false, the indexer was interrupted mid re-assessment. Before repeated ids are merged, Framedex links each id to every group that any of its rows names, then follows those links in both directions as far as they go. Every id reached is omitted as `group_incomplete` and is never a pick or an alternate. That covers an id whose kept row has no group, or names another group, when any other row of it sits in an affected group, and it covers chains through overlapping groups. A group with the same id in another folder is a different group and is not affected. Re-run the indexer on that folder to finish it.
 `--month` and `--keyword` are checked on the pick only. Alternates ride along with their pick and are not filtered on their own.
 
 ## Output

@@ -15,4 +15,3 @@ A count describes only the records supplied. No claim of complete coverage of a 
 ## Evidence
 
 Test order independence, gaps, model and editor rejections, RAW pairs, incomplete bursts, untrusted text, duplicate filenames, missing dates, thousands of inputs, bounded rendering, reversible choices and decisions from a different shoot. Compare with a previously edited shoot only after export tests work. Hide previous selections from ranking, record scenes missed separately from frames missed, count rescues and measure active time including the pass through unpicked shots.
-

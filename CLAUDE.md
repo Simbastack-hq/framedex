@@ -12,6 +12,17 @@ The bet: the durable artifact is **portable plain text next to the originals**,
 not an app, not a database, not a subscription. Tools come and go; sidecars
 survive.
 
+Direction, still a goal and not built yet.
+
+**Framedex is a local-first creative assistant that understands everything you've ever shot and helps you turn it into something worth sharing.**
+
+The sidecars stay the foundation. Trustworthy selection of one shoot comes
+before finished Reels. Explain each pick, keep alternates close, let the editor
+swap and review before any export. See VISION.md for the direction, ROADMAP.md
+for what is released, experimental or future, and
+`docs/superpowers/specs/2026-12-20-creative-assistant-prd.md` for acceptance
+checks. Never describe future work as shipped.
+
 ## Principles (in priority order)
 
 1. **Originals are sacred.** Never modify, move, or rename media files.
@@ -51,7 +62,7 @@ survive.
   functions over numpy arrays / mocked subprocess.
 - Tunables ship as named module constants with a one-line comment, not flags,
   unless a real user decision exists (`--frame-sampling`, `--backend`).
-- Docs that must stay in sync with behavior: README.md, SKILL.md, docs/*.md.
+- Docs that must stay in sync with behavior: README.md, SKILL.md, ROADMAP.md, docs/*.md.
   Known-limitation lists are honest and updated in the same PR that changes
   behavior.
 - Design specs live in `docs/superpowers/specs/` and are committed before

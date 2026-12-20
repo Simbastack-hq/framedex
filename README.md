@@ -2,6 +2,19 @@
 
 **A queryable knowledge base for your video and photo archive.**
 
+Where we want to go. This is a goal and is not built yet.
+
+> **Framedex is a local-first creative assistant that understands everything you've ever shot and helps you turn it into something worth sharing.**
+
+> **Local vision on Apple silicon.** On a MacBook Pro with an M1 Max and 64 GB of unified memory, we used Qwen4-35B-A3B Unbound (4-bit MLX) to describe, tag and rate a short video entirely on the Mac. [Try it on one clip](#local-vision-on-apple-silicon).
+
+> **Unreleased, source only.** The latest release is still v0.2. The source tree also holds two experiments that are in no release yet. `fdx-selects` builds an explained shortlist from `fdx-query --json` ([guide](docs/selects.md)). `python -m framedex.edit_eval` scores a picker against labels you wrote by hand ([guide](docs/evaluation.md)). Both may change. Progress is tracked in [issue #32](https://github.com/Simbastack-hq/framedex/issues/32).
+
+```bash
+# August 2024 photos and clips tagged "migration", ranked and explained (from a source install)
+fdx-query /Volumes/SSD-2024 --json | fdx-selects --month 2024-08 --keyword migration
+```
+
 ```text
    folders / SSDs of clips + photos          an Apple Photos library
                 |  fdx                               |  fdx-photos
@@ -25,11 +38,30 @@
    rating, keyword                                    (.xmp sidecars)
 ```
 
+## What v0.2 does today
+
 Turn a scattered media archive, spread across multiple SSDs and years, into a portable, plain-text knowledge base. Each video clip gets a `.description.md` sidecar with GPS location + place name, a speaker-diarized multilingual transcript, an English translation (if needed), face detection, and an AI vision scene description with a keep/review/cull rating. Each still photo gets the same treatment minus the audio, plus a camera/lens/exposure block read from EXIF.
 
-Sidecars live next to the originals. Originals are never modified. Local-first, non-destructive, resumable.
+Sidecars for folders and SSDs live next to the originals. Sidecars for an Apple Photos library go to a separate mirror tree, never inside the library. Originals are never modified. Local-first, non-destructive, resumable.
 
 framedex is a [Claude Code](https://docs.claude.com/en/docs/claude-code) skill. It installs the `fdx` command-line tool.
+
+v0.2 indexes, rolls up and filters your archive. You can rate files from an MCP host and send ratings to Lightroom. No release picks a shortlist, cuts a Reel or exports a carousel. The unreleased `fdx-selects` above ranks by metadata only and never looks at pixels.
+
+## Privacy in brief
+
+- The default vision backend (`cli`) and the `api` backend send 5 frames and a transcript snippet per file to Anthropic.
+- `--backend local` keeps vision on your machine.
+- Place lookups send GPS coordinates to Nominatim unless you add `--no-geocode`.
+- Setup and WhisperX may download models.
+- `fdx-mcp` results go wherever your MCP host sends them.
+- Faces stay in a local database. The full table is under [Privacy](#privacy).
+
+## Where framedex is going
+
+- [VISION.md](VISION.md) describes the creative assistant we want to build, with a worked example.
+- [ROADMAP.md](ROADMAP.md) separates what is released, what is an experiment and what is future work.
+- The [creative assistant PRD](docs/superpowers/specs/2026-12-20-creative-assistant-prd.md) lists the acceptance checks.
 
 ## Guides
 
@@ -39,6 +71,8 @@ The README covers the core workflow. Deeper or edge-case topics live in `docs/`:
 - **[Tuning and advanced config](docs/tuning.md)**: folder-context priors, proper-noun biasing, languages, speaker-diarization setup.
 - **[Troubleshooting](docs/troubleshooting.md)**: common errors and their fixes.
 - **[fdx-mcp](docs/mcp.md)**: serve an indexed archive to Claude Desktop, LM Studio, or any MCP host; the tool contract, host setup, what leaves the machine.
+- **[Selects](docs/selects.md)** (experimental, unreleased). Turn `fdx-query --json` into an explained shortlist with `fdx-selects`.
+- **[Retrieval evaluation](docs/evaluation.md)** (experimental, unreleased). Score a picker against hand labels with `python -m framedex.edit_eval`.
 
 ## Install
 
@@ -273,11 +307,24 @@ Album/person/date filters, the sidecar mirror layout, Photos-side frontmatter, a
 |---|---|---|---|---|
 | `cli` (default) | `claude -p` via a Claude Max subscription | ~10-30s/clip | $0 marginal | Frames sent to Anthropic |
 | `api` | Anthropic SDK with an API key | ~2-3s/clip | ~$0.002/clip (Haiku) | Frames sent to Anthropic |
-| `local` | LM Studio (or any OpenAI-compatible server) | ~3-90s/clip | $0 | Fully local, fully offline |
+| `local` | LM Studio (or any OpenAI-compatible server) | ~3-90s/clip | $0 | Frames stay on your machine |
 
-For huge archives, `api` is fastest. For routine indexing on a Max plan, `cli` is free. For full privacy, `local` keeps everything on-device.
+For huge archives, `api` is fastest. For routine indexing on a Max plan, `cli` is free. For on-device vision, use `local` with a server on your machine. Add `--no-geocode` to keep GPS coordinates off the network.
 
 The `cli` backend runs `claude -p` locked down: `--permission-mode dontAsk` plus a read-only `--allowedTools Read` allowlist. Untrusted text embedded in the prompt (a transcript snippet, your `.video-context.md`) therefore can't drive tool use: Bash, writes, and edits are denied, so a would-be injection surfaces as a per-file vision error and retries instead of running a command. (The read scope is the whole filesystem, not just the frames: the CLI doesn't honor path-scoped `Read(<dir>/**)` allowlists, and read-only-no-execute is the security boundary that matters here.) Needs a `claude` CLI new enough to support `--permission-mode dontAsk` (check `claude --help`); older builds error loudly rather than degrade silently.
+
+### Local vision on Apple silicon
+
+We ran Qwen4-35B-A3B Unbound in Splash. To try it after [installing Framedex](#install) with video support, load the model in your local server. Replace `./clips` with your video folder and adjust the URL and model ID to match your server.
+
+```bash
+fdx ./clips --media videos --max-files 1 \
+  --backend local --local-base-url http://127.0.0.1:8077/v1 \
+  --local-model nokeepai/Qwen4-35B-A3B-Unbound-MLX-4bit \
+  --no-geocode --no-diarize --no-faces
+```
+
+Open the `.description.md` file next to the video to check the result. Remove `--max-files 1` to continue through the folder. This example skips online place lookups, speaker labels and face detection. WhisperX handles speech separately and may download models on first use.
 
 ## Privacy
 
@@ -308,6 +355,7 @@ A burst or RAW+JPEG pair is done only when every member's sidecar belongs to tha
 | `fdx-query` | `query.py` | Filter sidecars by rating, lighting, person, keyword, location, language; `--folder`, `--offset`/`--limit` |
 | `fdx-xmp` | `xmp_export.py` | Export ratings/keywords/caption to `.xmp` sidecars for Lightroom (RAW) |
 | `fdx-mcp` | `mcp_server.py` | Serve the archive as MCP tools over stdio (query, read, overview, contact sheet, user rating); `[mcp]` extra |
+| `fdx-selects` | `selects.py` | Experimental and unreleased. Explained shortlist from `fdx-query --json`. See [docs/selects.md](docs/selects.md) |
 
 ```bash
 fdx-query /Volumes/SSD-2024 --rating keep --time-of-day golden_hour

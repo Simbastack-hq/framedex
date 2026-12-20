@@ -1,0 +1,455 @@
+"""Tests for framedex.selects. Synthetic records only. The one file read is docs/selects.md."""
+
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from framedex import selects
+
+
+def rec(path: str, **kw: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "path": path,
+        "media_type": "image",
+        "rating": "keep",
+        "creation_time": "2024-08-14T07:00:00",
+        "keywords": ["Migration", "river"],
+    }
+    base.update(kw)
+    return base
+
+
+def ids(out: dict[str, Any], key: str = "photos") -> list[str]:
+    return [i["id"] for i in out[key]]
+
+
+def reasons(out: dict[str, Any]) -> dict[str, str]:
+    return {o["id"]: o["reason"] for o in out["omitted"]}
+
+
+def test_editor_choice_outranks_model_and_is_labelled() -> None:
+    out = selects.select(
+        [
+            rec("/a/model_keep.jpg"),
+            rec("/a/editor_review.jpg", rating="cull", user_rating="review"),
+            rec("/a/editor_keep.jpg", rating="review", user_rating="keep"),
+            rec("/a/model_review.jpg", rating="review"),
+            rec("/a/unrated.jpg", rating="great"),
+        ]
+    )
+    assert ids(out) == [
+        "/a/editor_keep.jpg",
+        "/a/model_keep.jpg",
+        "/a/editor_review.jpg",
+        "/a/model_review.jpg",
+        "/a/unrated.jpg",
+    ]
+    first = out["photos"][0]
+    assert (first["rating_source"], first["rank"]) == ("editor", 1)
+    assert out["photos"][1]["rating_source"] == "model"
+    assert out["photos"][4]["rating"] is None
+
+
+def test_culls_never_surface() -> None:
+    out = selects.select(
+        [
+            rec("/a/editor_cull.jpg", rating="keep", user_rating="cull"),
+            rec("/a/model_cull.jpg", rating="cull"),
+            rec("/a/bad_override.jpg", rating="cull", user_rating="maybe"),
+        ]
+    )
+    assert out["photos"] == []
+    assert reasons(out) == {
+        "/a/editor_cull.jpg": "editor_cull",
+        "/a/model_cull.jpg": "model_cull",
+        "/a/bad_override.jpg": "model_cull",
+    }
+
+
+def test_month_uses_recorded_text_and_unknown_never_matches() -> None:
+    out = selects.select(
+        [
+            rec("/a/aug.jpg", creation_time="2024-08-31T23:59:59Z"),
+            rec("/a/sep.jpg", creation_time="2024-09-01T00:00:01+05:30"),
+            rec("/a/none.jpg", creation_time=""),
+            rec("/a/junk.jpg", creation_time=["2024-08"]),
+            rec("/a/bad.jpg", creation_time="2024-13-01"),
+            rec("/a/word.jpg", creation_time="2024-08-bad"),
+            rec("/a/day32.jpg", creation_time="2024-08-32"),
+            rec("/a/feb30.jpg", creation_time="2024-02-30"),
+            rec("/a/month_only.jpg", creation_time="2024-08"),
+            rec("/a/hour25.jpg", creation_time="2024-08-14T25:00:00"),
+            rec("/a/tail.jpg", creation_time="2024-08-14T07:00:00 junk"),
+            rec("/a/frac.jpg", creation_time="2024-08-14T07:00:00.123456+02:00"),
+            rec("/a/yaml.jpg", creation_time="2024-08-14 07:00:00+00:00"),
+        ],
+        month="2024-08",
+    )
+    assert sorted(ids(out)) == ["/a/aug.jpg", "/a/frac.jpg", "/a/yaml.jpg"]
+    assert reasons(out) == {
+        p: "unknown_date"
+        for p in (
+            "/a/none.jpg",
+            "/a/junk.jpg",
+            "/a/bad.jpg",
+            "/a/word.jpg",
+            "/a/day32.jpg",
+            "/a/feb30.jpg",
+            "/a/month_only.jpg",
+            "/a/hour25.jpg",
+            "/a/tail.jpg",
+        )
+    }
+    assert out["summary"]["not_matching_filters"] == 1
+    assert out["summary"]["unknown_dates"] == 9
+
+
+def test_keyword_is_exact_and_case_insensitive() -> None:
+    out = selects.select(
+        [
+            rec("/a/yes.jpg"),
+            rec("/a/partial.jpg", keywords=["migrations"]),
+            rec("/a/garbled.jpg", keywords="migration"),
+        ],
+        keywords=["MIGRATION"],
+    )
+    assert ids(out) == ["/a/yes.jpg"]
+    assert out["summary"]["not_matching_filters"] == 2
+
+
+def test_limits_shortfall_and_videos() -> None:
+    out = selects.select(
+        [
+            rec("/a/1.jpg"),
+            rec("/a/2.jpg"),
+            rec("/a/c.mov", media_type="video"),
+            rec("/a/legacy.mov", media_type=None),
+        ],
+        n_photos=1,
+        n_videos=5,
+    )
+    assert ids(out) == ["/a/1.jpg"]
+    assert ids(out, "videos") == ["/a/c.mov", "/a/legacy.mov"]
+    assert "legacy" in " ".join(out["videos"][1]["evidence"])
+    s = out["summary"]
+    assert s["photos"]["not_shown_over_limit"] == 1
+    assert s["videos"]["shortfall"] == 3
+    assert selects.select([rec("/a/1.jpg")], n_photos=0)["photos"] == []
+
+
+def test_malformed_duplicate_and_unknown_type() -> None:
+    out = selects.select(
+        [
+            "not a record",
+            {"rating": "keep"},
+            rec("/a/x.jpg"),
+            rec("/a/x.jpg", user_rating="keep"),
+            rec("/a/y.jpg", media_type="audio"),
+            rec("/a/z.jpg", group="burst"),
+            {
+                "photos_uuid": "U1",
+                "_sidecar_path": "/lib/U1.description.md",
+                "media_type": "image",
+                "rating": "keep",
+            },
+        ]
+    )
+    assert ids(out) == ["/a/x.jpg", "/lib/U1.description.md"]
+    # The editor's rating beats a model-only copy of the same id.
+    assert out["photos"][0]["rating_source"] == "editor"
+    assert reasons(out) == {
+        "#0": "malformed_record",
+        "#1": "no_identifier",
+        "/a/x.jpg": "duplicate_path",
+        "/a/y.jpg": "unknown_media_type",
+        "/a/z.jpg": "malformed_group",
+    }
+
+
+def g(gid: Any, primary: bool, kind: str = "burst") -> dict[str, Any]:
+    return {"kind": kind, "id": gid, "primary": primary}
+
+
+def test_groups_collapse_per_folder_and_raw_jpeg_pairs() -> None:
+    out = selects.select(
+        [
+            rec("/d1/a.jpg", group=g("b1", True)),
+            rec("/d1/b.jpg", group=g("b1", False)),
+            rec("/d2/a.jpg", group=g("b1", True)),
+            rec("/d3/p.CR3", group=g(7, True, "raw_jpeg")),
+            rec("/d3/p.JPG", group=g(7, False, "raw_jpeg")),
+        ]
+    )
+    assert ids(out) == ["/d1/a.jpg", "/d2/a.jpg", "/d3/p.CR3"]
+    assert out["photos"][0]["alternates"] == ["/d1/b.jpg"]
+    assert out["photos"][1]["alternates"] == []
+    assert out["photos"][2]["group"] == {"kind": "raw_jpeg", "id": "7"}
+    assert out["photos"][2]["alternates"] == ["/d3/p.JPG"]
+
+
+def test_orphan_and_ambiguous_groups_are_not_guessed() -> None:
+    out = selects.select(
+        [
+            rec("/d1/s1.jpg", group=g("b1", False)),
+            rec("/d1/s2.jpg", group=g("b1", False)),
+            rec("/d2/p1.jpg", group=g("b2", True)),
+            rec("/d2/p2.jpg", group=g("b2", True)),
+        ]
+    )
+    assert out["photos"] == []
+    assert reasons(out) == {
+        "/d1/s1.jpg": "group_primary_missing",
+        "/d1/s2.jpg": "group_primary_missing",
+        "/d2/p1.jpg": "group_ambiguous",
+        "/d2/p2.jpg": "group_ambiguous",
+    }
+
+
+def test_editor_decisions_inside_a_group() -> None:
+    out = selects.select(
+        [
+            rec("/d/p.jpg", group=g("b", True)),
+            rec("/d/s1.jpg", group=g("b", False), user_rating="keep"),
+            rec("/d/s2.jpg", group=g("b", False), user_rating="cull"),
+            rec("/e/p.jpg", group=g("c", True), user_rating="cull"),
+            rec("/e/s.jpg", group=g("c", False)),
+        ]
+    )
+    assert ids(out) == ["/d/s1.jpg"]
+    assert out["photos"][0]["alternates"] == ["/d/p.jpg"]
+    assert "copied" in " ".join(out["photos"][0]["evidence"])
+    assert reasons(out) == {
+        "/d/s2.jpg": "editor_cull",
+        "/e/p.jpg": "editor_cull",
+        "/e/s.jpg": "group_primary_culled",
+    }
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_editor_cull_on_any_duplicate_wins(reverse: bool) -> None:
+    records = [
+        rec("/a/x.jpg", rating="keep"),
+        rec("/a/x.jpg", rating="keep", user_rating="cull"),
+        rec("/a/x.jpg", rating="keep", user_rating="keep"),
+        rec("/a/y.jpg", rating="keep"),
+        rec("/a/y.jpg", rating="keep", user_rating="cull", group="garbled"),
+    ]
+    out = selects.select(records[::-1] if reverse else records)
+    assert out["photos"] == []
+    assert out["omitted"] == [
+        {"id": "/a/x.jpg", "reason": "duplicate_path"},
+        {"id": "/a/x.jpg", "reason": "duplicate_path"},
+        {"id": "/a/y.jpg", "reason": "duplicate_path"},
+        {"id": "/a/x.jpg", "reason": "editor_cull"},
+        {"id": "/a/y.jpg", "reason": "editor_cull"},
+    ]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_editor_cull_on_duplicate_group_member_wins(reverse: bool) -> None:
+    records = [
+        rec("/d/p.jpg", group=g("b", True)),
+        rec("/d/s.jpg", group=g("b", False)),
+        rec("/d/p.jpg", group=g("b", True), user_rating="cull"),
+        rec("/e/p.jpg", group=g("c", True)),
+        rec("/e/s.jpg", group=g("c", False), user_rating="keep"),
+        rec("/e/s.jpg", group=g("c", False), user_rating="cull"),
+    ]
+    out = selects.select(records[::-1] if reverse else records)
+    assert ids(out) == ["/e/p.jpg"]
+    assert out["photos"][0]["alternates"] == []
+    assert reasons(out) == {
+        "/d/p.jpg": "editor_cull",
+        "/d/s.jpg": "group_primary_culled",
+        "/e/s.jpg": "editor_cull",
+    }
+
+
+def test_conflicting_duplicates_ignore_input_order() -> None:
+    records = [
+        rec("/a/x.jpg", rating="keep", _scene="Wide."),
+        rec("/a/x.jpg", rating="review", _scene="Tight."),
+        rec("/a/z.jpg", rating="keep", _scene="B."),
+        rec("/a/z.jpg", rating="keep", _scene="A."),
+    ]
+    a = selects.select(records)
+    b = selects.select(records[::-1])
+    assert a["photos"] == b["photos"] and a["omitted"] == b["omitted"]
+    x = next(i for i in a["photos"] if i["id"] == "/a/x.jpg")
+    assert (x["rating"], x["scene"]) == ("review", "Tight.")
+    assert "2 rows for this id" in " ".join(x["evidence"])
+
+
+def test_real_query_output_from_synthetic_sidecars(tmp_path: Path) -> None:
+    """fdx-query's run_query over temporary sidecars, serialized the way
+    `fdx-query --json` does, feeds select(). No shell, no media decoding."""
+    from framedex.query import Filters, run_query
+
+    def sidecar(rel: str, front: str, body: str = "") -> None:
+        media = tmp_path / rel
+        media.parent.mkdir(parents=True, exist_ok=True)
+        media.write_bytes(b"")
+        (tmp_path / f"{rel}.description.md").write_text(
+            f"---\n{front}---\n\n## Description\n\n{body}"
+        )
+
+    sidecar(
+        "2024-08/IMG_1.jpg",
+        "file: IMG_1.jpg\npath: 2024-08/IMG_1.jpg\nmedia_type: image\n"
+        "rating: keep\ncreation_time: '2024-08-14T07:23:11'\n"
+        "keywords: [Migration, river]\n",
+        "**Scene:** Wildebeest at a river.\n",
+    )
+    # Legacy clip, no media_type and an unquoted YAML timestamp.
+    sidecar(
+        "2024-08/old.mov",
+        "file: old.mov\npath: 2024-08/old.mov\nrating: review\n"
+        "creation_time: 2024-08-15T06:00:00Z\nkeywords: [migration]\n",
+    )
+    sidecar(
+        "2024-08/IMG_2.jpg",
+        "file: IMG_2.jpg\npath: 2024-08/IMG_2.jpg\nmedia_type: image\n"
+        "rating: keep\nuser_rating: cull\ncreation_time: '2024-08-14T07:24:00'\n"
+        "keywords: [migration]\n",
+    )
+    sidecar(
+        "2024-07/IMG_3.jpg",
+        "file: IMG_3.jpg\npath: 2024-07/IMG_3.jpg\nmedia_type: image\n"
+        "rating: keep\ncreation_time: '2024-07-01T09:00:00'\n"
+        "keywords: [migration]\n",
+    )
+    records = json.loads(
+        json.dumps(run_query(tmp_path, Filters()).records, default=str)
+    )
+    out = selects.select(records, month="2024-08", keywords=["migration"])
+    root = tmp_path.resolve()
+    assert ids(out) == [str(root / "2024-08/IMG_1.jpg")]
+    assert out["photos"][0]["scene"] == "Wildebeest at a river."
+    assert ids(out, "videos") == [str(root / "2024-08/old.mov")]
+    assert "legacy" in " ".join(out["videos"][0]["evidence"])
+    assert reasons(out) == {str(root / "2024-08/IMG_2.jpg"): "editor_cull"}
+    assert out["summary"]["not_matching_filters"] == 1
+
+
+def test_deterministic_regardless_of_input_order() -> None:
+    records = [rec(f"/a/{n}.jpg", creation_time=f"2024-08-1{n}") for n in range(5)]
+    a = selects.select(records)
+    b = selects.select(list(reversed(records)))
+    assert a["photos"] == b["photos"]
+    assert ids(a) == [f"/a/{n}.jpg" for n in range(5)]
+
+
+def run_cli(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any, stdin: str, *argv: str
+) -> tuple[int, str, str]:
+    monkeypatch.setattr("sys.stdin", io.StringIO(stdin))
+    code = selects.main(list(argv))
+    cap = capsys.readouterr()
+    return code, cap.out, cap.err
+
+
+def test_cli_end_to_end(monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
+    data = json.dumps(
+        [
+            rec("/a/aug.jpg"),
+            rec("/a/jul.jpg", creation_time="2024-07-01"),
+            rec("/a/clip.mov", media_type="video"),
+        ]
+    )
+    code, out, _ = run_cli(
+        monkeypatch,
+        capsys,
+        data,
+        "--month",
+        "2024-08",
+        "--keyword",
+        "RIVER",
+        "--photos",
+        "3",
+        "--videos",
+        "0",
+    )
+    assert code == 0
+    result = json.loads(out)
+    assert set(result) == {"photos", "videos", "summary", "omitted"}
+    assert ids(result) == ["/a/aug.jpg"]
+    assert result["videos"] == []
+    assert result["summary"]["photos"]["shortfall"] == 2
+
+
+@pytest.mark.parametrize("stdin", ["{not json", '{"a": 1}'])
+def test_cli_rejects_bad_input(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any, stdin: str
+) -> None:
+    code, out, err = run_cli(monkeypatch, capsys, stdin)
+    assert code == 2 and out == "" and "error" in err
+
+
+SECRET = "IMG_PRIVATE_Holiday"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        f'[{{"path": "/{SECRET}.jpg", "rating": 1{"0" * 5000}}}]'.encode(),
+        f'[{{"path": "/{SECRET}.jpg", "rating": 1e999}}]'.encode(),
+        f'[{{"path": "/{SECRET}.jpg", "rating": NaN}}]'.encode(),
+        f'[{{"path": "/{SECRET}.jpg", "path": "/b.jpg"}}]'.encode(),
+        b'[{"path": "/' + SECRET.encode() + b'\xff.jpg"}]',
+        f'[{{"path": "/{SECRET}\\ud800.jpg"}}]'.encode(),
+        b"[" * 100 + b'"' + SECRET.encode() + b'"' + b"]" * 100,
+        b"[" * 100000,
+        f"[{SECRET}]".encode(),
+    ],
+)
+def test_cli_rejects_hostile_input_without_echo(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any, raw: bytes
+) -> None:
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(raw)))
+    code = selects.main([])
+    cap = capsys.readouterr()
+    assert code == 2 and cap.out == ""
+    assert cap.err.startswith("error: stdin rejected")
+    assert SECRET not in cap.err and "\\xff" not in cap.err
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["--month", "2024-8"], ["--photos", "-1"], ["--videos", "x"], ["--keyword", " "]],
+)
+def test_cli_rejects_bad_flags(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any, argv: list[str]
+) -> None:
+    with pytest.raises(SystemExit) as e:
+        run_cli(monkeypatch, capsys, "[]", *argv)
+    assert e.value.code == 2
+
+
+def test_docs_example_matches_behaviour(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    doc = (Path(__file__).parents[1] / "docs" / "selects.md").read_text()
+    data = doc.split("echo '", 1)[1].split("' |", 1)[0]
+    code, out, _ = run_cli(
+        monkeypatch,
+        capsys,
+        data,
+        "--month",
+        "2024-08",
+        "--keyword",
+        "migration",
+        "--photos",
+        "5",
+    )
+    result = json.loads(out)
+    assert code == 0 and ids(result) == ["/demo/a.jpg"]
+    assert result["summary"]["photos"]["shortfall"] == 4
+    assert reasons(result) == {
+        "/demo/b.jpg": "editor_cull",
+        "/demo/c.mov": "unknown_date",
+    }

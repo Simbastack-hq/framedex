@@ -1,11 +1,28 @@
 ---
 name: framedex
-description: "Build a portable knowledge base of your video (and eventually photo) archive across multiple SSDs or directly from an Apple Photos library. For each clip: GPS + reverse-geocoded place, speaker-diarized multi-lingual transcript with English translation, face detection + embeddings for later named-person queries, Claude/Gemma structured assessment (keep/review/cull rating + technical quality + lighting + time of day + dominant colors + audio quality + people count + keywords + notable timestamps), and prose scene description. Writes plain-text sidecars next to originals (or to a mirror tree for Photos libraries — never inside the .photoslibrary bundle) + persistent face DB. Photos-library mode also threads through albums, named persons, and keywords from the Photos database. Non-destructive, idempotent, resumable. Use whenever you want to: index videos, tag footage, organize a drive, build the video knowledge base, transcribe audio, describe clips, rate clips, find clips by location/lighting/person/keyword, generate folder summaries, identify duplicates or cull pile, index the Apple Photos library directly. Trigger phrases: 'index this drive', 'tag my videos', 'index my Photos library', 'index Apple Photos videos', 'what's on this SSD', 'rate these clips', 'find me clips of X', 'what should I cull', 'build the video knowledge base'."
+description: "Build a portable knowledge base of your video and photo archive across multiple SSDs or directly from an Apple Photos library. For each clip: GPS + reverse-geocoded place, speaker-diarized multi-lingual transcript with English translation, face detection + embeddings for later named-person queries, Claude/Gemma structured assessment (keep/review/cull rating + technical quality + lighting + time of day + dominant colors + audio quality + people count + keywords + notable timestamps), and prose scene description. Writes plain-text sidecars next to originals (or to a mirror tree for Photos libraries — never inside the .photoslibrary bundle) + persistent face DB. Photos-library mode also threads through albums, named persons, and keywords from the Photos database. Non-destructive, idempotent, resumable. Use whenever you want to: index videos, tag footage, organize a drive, build the video knowledge base, transcribe audio, describe clips, rate clips, find clips by location/lighting/person/keyword, generate folder summaries, identify duplicates or cull pile, index the Apple Photos library directly. Trigger phrases: 'index this drive', 'tag my videos', 'index my Photos library', 'index Apple Photos videos', 'what's on this SSD', 'rate these clips', 'find me clips of X', 'what should I cull', 'build the video knowledge base'."
 ---
 
-# framedex — Video Archive Knowledge Base
+# framedex — Video and Photo Archive Knowledge Base
 
-Cross-project, cross-drive. An entire video archive turned into a portable plain-text knowledge base + queryable face DB.
+Cross-project, cross-drive. An entire video and photo archive turned into a portable plain-text knowledge base + queryable face DB.
+
+Direction, still a goal and not built yet.
+
+**Framedex is a local-first creative assistant that understands everything you've ever shot and helps you turn it into something worth sharing.**
+
+Released v0.2 indexes, rolls up and filters. It does not cut Reels or export carousels, and no release picks shortlists. When asked for those, say so plainly.
+
+A source install after v0.2 also has two unreleased experiments, tracked in https://github.com/Simbastack-hq/framedex/issues/32.
+
+- `fdx-selects` reads `fdx-query --json` on stdin and returns a ranked, explained shortlist of photos and clips. It ranks by editor and model ratings, filters by recorded month and keyword, stacks bursts and RAW+JPEG pairs and never surfaces an editor cull. It reads metadata only and cannot judge composition. Guide in `docs/selects.md`.
+- `python -m framedex.edit_eval` scores saved picker results against hand labels. Guide in `docs/evaluation.md`.
+
+```bash
+fdx-query /Volumes/SSD-2024 --json | fdx-selects --month 2024-08 --keyword migration
+```
+
+Present `fdx-selects` output as a starting point for review, never a final pick. Explain each candidate from its `evidence`, show alternates on the `fdx-mcp` contact sheet and leave the decision to the person. If the command is missing, the install predates it, so fall back to `fdx-query` and the contact sheet. See `VISION.md` and `ROADMAP.md`.
 
 ## Per-clip pipeline
 
@@ -97,12 +114,13 @@ Skip with `--no-faces` if you don't want face data.
 | Alias | Script | Purpose |
 |---|---|---|
 | `fdx` | `framedex.index_videos` | Main indexer for folder trees — videos and still photos (`--media images\|videos\|all`) |
-| `fdx-photos` | `framedex.photos_indexer` | Index videos directly from an Apple Photos library (macOS, requires `[photos]` extra) |
+| `fdx-photos` | `framedex.photos_indexer` | Index videos and stills directly from an Apple Photos library (macOS, requires `[photos]` extra) |
 | `fdx-summary` | `framedex.trip_summary` | Recursive folder summaries (`_folder-summary.md` in each ≥5-clip folder) |
 | `fdx-master` | `framedex.master_index` | Drive-level `_INDEX.md` + `_INDEX.json` |
 | `fdx-query` | `framedex.query` | Filter sidecars by metadata (rating, lighting, person, keyword, etc.) |
 | `fdx-xmp` | `framedex.xmp_export` | Export ratings/keywords to Lightroom via `.xmp` sidecars (proprietary RAW; regenerable, non-destructive) |
 | `fdx-mcp` | `framedex.mcp_server` | Serve indexed roots as MCP tools over stdio (`[mcp]` extra): query_media, read_sidecar, archive_overview, contact_sheet, set_user_rating |
+| `fdx-selects` | `framedex.selects` | Experimental, unreleased. Explained shortlist from `fdx-query --json` (`docs/selects.md`) |
 
 ## Set up once
 
@@ -143,7 +161,8 @@ fdx /Volumes/SSD-2024
 # Higher accuracy via Max — slower, $0
 fdx /Volumes/SSD-2024 --vision-model sonnet
 
-# Local Gemma — fully offline
+# Local vision model (Gemma, Qwen and others). Frames stay on this machine.
+# Place lookups still go online unless you add --no-geocode
 fdx /Volumes/SSD-2024 --backend local
 
 # Skip movies (default cuts at 30 min)
@@ -303,7 +322,7 @@ Drop `.video-context.md` at the root of any scan target with a paragraph describ
 | ffmpeg / exiftool / Whisper / pyannote / insightface | Local |
 | Nominatim reverse geocoding | Sends lat/lon (not video). Skip with `--no-geocode`. |
 | Vision (`--backend cli`/`api`) | Frames sent to Anthropic. By default not used for training. |
-| Vision (`--backend local`) | Fully local, fully offline. |
+| Vision (`--backend local`) | Frames stay on this machine. Geocoding and model downloads can still use the network. |
 | Face DB (`~/.framedex/faces.db`) | Local only, never uploaded. Back up the file manually if you care. |
 
 ## Multiple SSDs
@@ -315,7 +334,7 @@ Run on each drive separately. Sidecars travel with the data; the face DB is cent
 - pyannote diarization degrades on heavy ambient noise (wind, music, crowd)
 - WhisperX runs on CPU on Apple Silicon (CTranslate2 doesn't have M-series GPU acceleration yet; 64GB CPU is still plenty)
 - `fdx-faces` (clustering + labeling tool) not built yet — face embeddings are captured but cluster IDs are temporary hashes until that tool ships
-- RAW image format support not yet (videos only; photos are coming)
+- `fdx-summary` prose is still tuned for video. Photo-aware summaries are not built yet
 - `fdx-photos --download` relies on PhotoKit, which requires the parent terminal to have "Photos" access in macOS Privacy & Security. Unsigned Python (the default `.venv` install) often can't trigger the OS prompt, so the terminal may never appear in that panel. The supported workaround is to turn off "Optimize Mac Storage" in Photos → Settings → iCloud, which makes all originals local and removes the need for `--download` entirely.
 
 ## File layout

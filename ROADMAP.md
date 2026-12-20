@@ -1,0 +1,69 @@
+# framedex roadmap
+
+Ordered by what a user gets. No dates and no pricing. The direction is in [VISION.md](VISION.md). The acceptance checks are in the [creative assistant PRD](docs/superpowers/specs/2026-12-20-creative-assistant-prd.md). Progress on the first step is tracked in [issue #32](https://github.com/Simbastack-hq/framedex/issues/32).
+
+Every item sits in one of four groups.
+
+- **Released** ships in a tagged version and the [README](README.md) documents it.
+- **Unreleased baseline** is built, tested and in the source tree, but no tagged version includes it yet. Its format may change before release.
+- **Experiment** was tried once. It is not supported and may go away.
+- **Future** is planned and not built.
+
+## Released in v0.2
+
+| You can | With |
+|---|---|
+| Index clips and stills from folders into plain-text sidecars next to the originals | `fdx` |
+| Index an Apple Photos library without exporting it, with sidecars in a separate mirror tree | `fdx-photos` |
+| Share one assessment across a burst or a RAW+JPEG pair | `fdx` (on by default, `--no-group` opts out) |
+| Filter by rating, person, place, keyword, lighting and language | `fdx-query` |
+| See what a drive holds | `fdx-master`, `fdx-summary` |
+| Send ratings and keywords to Lightroom Classic for proprietary RAW | `fdx-xmp` |
+| Query, compare on a contact sheet and record your own rating from an MCP host | `fdx-mcp` |
+| Run vision on your own machine | `--backend local` |
+
+The default vision backend is still `cli`, which sends frames to Anthropic. Place lookups go online unless you pass `--no-geocode`. See [Privacy](README.md#privacy).
+
+## Unreleased baselines in source
+
+These are the implemented first increment of step 1 below. They are command-line baselines, not the review interface that step 1 still needs.
+
+| You can | With | Guide |
+|---|---|---|
+| Turn `fdx-query --json` into a ranked, explained shortlist with alternates stacked and editor culls removed | `fdx-selects` | [docs/selects.md](docs/selects.md) |
+| Score saved picker results against hand labels, including queries that should find nothing | `python -m framedex.edit_eval` | [docs/evaluation.md](docs/evaluation.md) |
+
+Both run locally with no network and no model, add no dependencies and leave existing commands unchanged. `fdx-selects` ranks by metadata only and cannot judge composition. It becomes released when a tagged version ships it.
+
+## Experiments
+
+- **Local vision on Apple silicon.** One short video through Qwen4-35B-A3B Unbound on an M1 Max with 64 GB. A single run, not a benchmark or a supported setup. The command is in the [README](README.md#local-vision-on-apple-silicon).
+
+## Future
+
+Trustworthy selection comes first. Finished Reels and carousels come last. Each step names what it delivers and what must hold before it counts as released.
+
+1. **A shortlist you can check.** Review one shoot as a shortlist, swap and reject picks and keep alternates one click away. The unreleased baselines above cover the ranking and the scoring. Still to come is the review interface, editor choices saved apart from model scores and release in a tagged version.
+2. **Less time reviewing a shoot.** Compare frames within each scene on a contact sheet. On a shoot the editor already picked, with past picks hidden, the shortlist must cover most chosen scenes while the editor reviews a small share of frames. It must beat a sharpness-only baseline of the same size and hold up on a second, new shoot. Only the editor decides it is ready.
+3. **Find work on a drive that is not plugged in.** An opt-in, disposable catalogue rebuilt from the sidecars that reports its size. It must survive two drives with the same name, renames, stale files, copies and a missing original, and refuse an ambiguous relink.
+4. **Find a moment by what was said and what happened.** Search speech and visible action together. Original words, translation, time bounds and uncertainty stay separate. Tested on Hindi, English, mixed speech, silence and music. Without timed evidence, "said this while doing that" is marked unknown.
+5. **Reuse picks in Lightroom.** Opt-in metadata export that never overwrites existing edits. Masks or gradients are previewed on a shortlist only after a blind test.
+6. **Open a new sequence in DaVinci Resolve.** A 30-second sequence first. Source, handles, order and audio sync are checked across nonzero timecode and mixed or variable frame rates. Existing timelines are never touched.
+7. **The full creative brief.** The migration example from [VISION.md](VISION.md), with 20 stills, a 45-second vertical draft, a thumbnail suggestion and a five-photo carousel. Each item links to its source and alternates. Thin material shows a shortfall. Nothing is exported without approval and nothing is published automatically.
+
+## Checks for every step
+
+- Works locally. Local mode rejects any cloud-only dependency.
+- The chosen backend and any downloads are shown up front.
+- No automatic copies, deletion, uploads, publication or hidden model calls. No face data in a catalogue.
+- Originals stay unchanged, sidecars stay portable and a photo-only install stays light.
+- Tested on malformed input, missing drives, low disk space, cancellation and repeat runs, using synthetic files only.
+- Passing tests and an independent review of the exact change before release. Hardware and editor support are claimed only after they are checked on the real thing.
+
+## Before we widen the scope
+
+Search is measured on a fixed set of real requests across several drives, including requests that should find nothing. A confident wrong answer counts against it. Results are repeated on unseen material before we claim an advantage.
+
+## Not planned
+
+A standalone photo app, cloud storage, training on private choices by default, pricing, autonomous publishing and a general chat interface.

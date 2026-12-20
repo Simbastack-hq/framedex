@@ -413,6 +413,60 @@ def test_incomplete_spreads_through_overlapping_groups_with_a_cycle(
     }
 
 
+@pytest.mark.parametrize("order", ["forward", "reverse", "interleaved"])
+def test_incomplete_with_bad_primary_still_links_its_group(order: str) -> None:
+    """An interrupted row with a usable group id but a missing or malformed
+    primary still taints its folder group, directly and through a linking
+    row whose own primary is malformed. Unusable ids link nothing."""
+    records = [
+        # Seed with no primary. The valid primary q and keep s must not surface.
+        rec("/d/p.jpg", group={"kind": "burst", "id": "b", "incomplete": True}),
+        rec("/d/q.jpg", group=g("b", True)),
+        rec("/d/s.jpg", group=g("b", False), user_rating="keep"),
+        rec("/d/c.jpg", group=g("b", False), user_rating="cull"),
+        # Seed with a string primary, linked to k2 by a row with primary None.
+        rec("/t/p.jpg", group={**g("k1", True), "primary": "yes", "incomplete": 1}),
+        rec("/t/x.jpg", group={"kind": "burst", "id": "k1", "primary": None}),
+        rec("/t/x.jpg", group=g("k2", False), user_rating="keep"),
+        rec("/t/p2.jpg", group=g("k2", True)),
+        rec("/t/y.jpg", group=g("k2", False)),
+        # Unusable ids join no group, so only the seed row itself is left out.
+        rec("/b/e.jpg", group={"id": "", "primary": True, "incomplete": True}),
+        rec("/b/f.jpg", group={"id": True, "incomplete": True}),
+        rec("/b/n.jpg", group={"id": None, "primary": "x", "incomplete": True}),
+        rec("/b/p.jpg", group=g("True", True)),
+        rec("/b/s.jpg", group=g("True", False)),
+        # The same ids in another folder are other, complete groups.
+        rec("/e/p.jpg", group=g("b", True)),
+        rec("/e/s.jpg", group=g("b", False)),
+        rec("/f/p.jpg", group=g("k2", True)),
+    ]
+    if order == "reverse":
+        records = records[::-1]
+    elif order == "interleaved":
+        records = records[1::2] + records[::2]
+    out = selects.select(records)
+    assert ids(out) == ["/b/p.jpg", "/e/p.jpg", "/f/p.jpg"]
+    assert out["photos"][0]["alternates"] == ["/b/s.jpg"]
+    assert out["photos"][1]["alternates"] == ["/e/s.jpg"]
+    assert reasons(out) == {
+        "/d/p.jpg": "group_incomplete",
+        "/d/q.jpg": "group_incomplete",
+        "/d/s.jpg": "group_incomplete",
+        "/d/c.jpg": "editor_cull",
+        "/t/p.jpg": "group_incomplete",
+        "/t/x.jpg": "group_incomplete",
+        "/t/p2.jpg": "group_incomplete",
+        "/t/y.jpg": "group_incomplete",
+        "/b/e.jpg": "group_incomplete",
+        "/b/f.jpg": "group_incomplete",
+        "/b/n.jpg": "group_incomplete",
+    }
+    surfaced = {i["id"] for i in out["photos"]}
+    surfaced |= {a for i in out["photos"] for a in i["alternates"]}
+    assert not surfaced & {"/d/q.jpg", "/d/s.jpg", "/t/x.jpg", "/t/p2.jpg"}
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 def test_editor_cull_on_any_duplicate_wins(reverse: bool) -> None:
     records = [

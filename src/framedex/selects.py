@@ -114,14 +114,18 @@ def _rating(rec: dict[str, Any]) -> tuple[str, str | None, list[str]]:
     return "none", None, [*notes, "no valid rating, ranked last"]
 
 
-def _valid_group(g: Any) -> bool:
+def _group_id(g: Any) -> str | None:
+    """The usable group id of a group block, or None. Ignores primary, so
+    graph membership survives a missing or malformed primary flag."""
     gid = g.get("id") if isinstance(g, dict) else None
-    return (
-        isinstance(gid, (str, int))
-        and not isinstance(gid, bool)
-        and str(gid) != ""
-        and isinstance(g.get("primary"), bool)
-    )
+    if isinstance(gid, bool) or not isinstance(gid, (str, int)) or str(gid) == "":
+        return None
+    return str(gid)
+
+
+def _valid_group(g: Any) -> bool:
+    """Strict ranking eligibility: a usable id AND a boolean primary."""
+    return _group_id(g) is not None and isinstance(g.get("primary"), bool)
 
 
 def _incomplete(g: Any) -> bool:
@@ -161,19 +165,20 @@ def select(
     dup_notes: dict[str, list[str]] = {}
     # 1a. Interrupted re-assessments, closed transitively before deduplication.
     #     A bipartite graph links each id to every folder-scoped group key that
-    #     ANY valid copy of it names. Any copy carrying group.incomplete seeds
-    #     its id, and everything reachable from a seed is tainted, whichever
-    #     copy would later win deduplication. Breadth first, no recursion, each
-    #     id and key visited once, so the walk is linear in memberships.
+    #     ANY copy of it names with a usable id, whether or not its primary
+    #     flag is valid. Any copy carrying group.incomplete seeds its id, and
+    #     everything reachable from a seed is tainted, whichever copy would
+    #     later win deduplication. Breadth first, no recursion, each id and key
+    #     visited once, so the walk is linear in memberships.
     id_keys: dict[str, set[tuple[str, str]]] = {}
     key_ids: dict[tuple[str, str], set[str]] = {}
     queue: deque[str] = deque()
     for ident in sorted(rows):
         parent = str(PurePath(ident).parent)
         for copy in rows[ident]:
-            cg = copy.get("group")
-            if isinstance(cg, dict) and _valid_group(cg):
-                key = (parent, str(cg["id"]))
+            cgid = _group_id(copy.get("group"))
+            if cgid is not None:
+                key = (parent, cgid)
                 id_keys.setdefault(ident, set()).add(key)
                 key_ids.setdefault(key, set()).add(ident)
         if any(_incomplete(c.get("group")) for c in rows[ident]):

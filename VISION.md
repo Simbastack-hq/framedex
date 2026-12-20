@@ -39,7 +39,8 @@ Here is how we want framedex to answer, one step at a time.
 - Every AI step works with a local model. Cloud backends are optional.
 - The record is plain text you can read without framedex.
 - Cost per file is fixed and documented.
-- Nothing is uploaded, deleted, copied or published without you asking.
+- Review the backend before indexing. The default `cli` sends visual samples and context to Anthropic. For on-device vision, choose `--backend local` with a server running on your machine. Disable online place lookups separately with `--no-geocode`. See [privacy](README.md#privacy).
+- The planned review workflow requires approval before export and never publishes for you.
 
 ## What we are not building
 

@@ -300,6 +300,50 @@ def test_incomplete_group_is_omitted_whole(reverse: bool) -> None:
 
 
 @pytest.mark.parametrize("reverse", [False, True])
+def test_incomplete_copy_suppresses_ungrouped_winner(reverse: bool) -> None:
+    """An ungrouped editor-keep copy outranks the incomplete grouped copy in
+    deduplication, but the id is still never returned."""
+    records = [
+        rec("/d/p.jpg", group={**g("b", True), "incomplete": True}),
+        rec("/d/p.jpg", user_rating="keep"),
+        rec("/d/s.jpg", group=g("b", False)),
+        rec("/e/c.jpg", group={**g("x", True), "incomplete": True}),
+        rec("/e/c.jpg", user_rating="cull"),
+        # The same group id in another folder is another, complete group.
+        rec("/f/p.jpg", group=g("b", True)),
+        rec("/f/s.jpg", group=g("b", False)),
+    ]
+    out = selects.select(records[::-1] if reverse else records)
+    assert ids(out) == ["/f/p.jpg"]
+    assert out["photos"][0]["alternates"] == ["/f/s.jpg"]
+    assert reasons(out) == {
+        "/d/p.jpg": "group_incomplete",
+        "/d/s.jpg": "group_incomplete",
+        "/e/c.jpg": "editor_cull",
+    }
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_incomplete_alternate_in_another_group_suppresses_both(reverse: bool) -> None:
+    """A stale alternate row marked incomplete whose winning copy names another
+    group still suppresses its original group, primary included."""
+    records = [
+        rec("/d/p.jpg", group=g("b", True)),
+        rec("/d/s.jpg", group={**g("b", False), "incomplete": True}),
+        rec("/d/s.jpg", group=g("c", True), user_rating="keep"),
+        rec("/d/t.jpg", group=g("c", False)),
+        rec("/e/p.jpg", group=g("b", True)),
+    ]
+    out = selects.select(records[::-1] if reverse else records)
+    assert ids(out) == ["/e/p.jpg"]
+    assert reasons(out) == {
+        "/d/p.jpg": "group_incomplete",
+        "/d/s.jpg": "group_incomplete",
+        "/d/t.jpg": "group_incomplete",
+    }
+
+
+@pytest.mark.parametrize("reverse", [False, True])
 def test_editor_cull_on_any_duplicate_wins(reverse: bool) -> None:
     records = [
         rec("/a/x.jpg", rating="keep"),

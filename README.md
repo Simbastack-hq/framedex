@@ -56,7 +56,7 @@ fdx-query /Volumes/SSD-2024 --json | fdx-selects --month 2024-08 --keyword migra
 
 - The default vision backend (`cli`) and the `api` backend send material to Anthropic. For each clip that is 5 frames plus transcript and translation snippets. For each photo or group it is one preview image. Both carry the GPS and place name, and clips also carry any `.video-context.md` text.
 - `--backend local` sends the same material to the server at `--local-base-url`. It stays on your device only when that server runs on the same machine, as the default `localhost` one does.
-- Place lookups are separate. They send GPS coordinates to Nominatim unless you add `--no-geocode`.
+- Place lookups are separate. They send GPS coordinates to Nominatim unless you add `--no-geocode`. That flag only disables Nominatim: cloud vision, or a `--local-base-url` server on another machine, still receives the recorded coordinates.
 - Downloads are separate too. Setup and WhisperX may fetch models.
 - `fdx-mcp` results go wherever your MCP host sends them.
 - Faces stay in a local database. The full table is under [Privacy](#privacy).
@@ -287,7 +287,7 @@ Album/person/date filters, the sidecar mirror layout, Photos-side frontmatter, a
 | `--whisper-model large-v3` | Higher quality, slower (default is large-v3-turbo) |
 | `--no-diarize` | Skip speaker diarization (faster; no HF_TOKEN needed) |
 | `--no-faces` | Skip face detection + embeddings |
-| `--no-geocode` | Skip Nominatim reverse geocoding (GPS still recorded) |
+| `--no-geocode` | Skip Nominatim reverse geocoding only. GPS is still recorded and still sent to cloud vision or a remote `--local-base-url` |
 | `--max-duration MINUTES` | Skip clips longer than N minutes (default: 30; 0 = no limit) |
 | `--frame-sampling diverse\|even` | How the 5 vision frames are picked (default: diverse; `even` = legacy evenly-spaced) |
 | `--no-group` | Disable grouping for this run (default: bursts and RAW+JPEG pairs share one assessment). Existing sidecars are skipped; `--force --no-group` re-indexes a grouped folder individually |
@@ -307,7 +307,7 @@ Album/person/date filters, the sidecar mirror layout, Photos-side frontmatter, a
 | `api` | Anthropic SDK with an API key | ~2-3s/clip | ~$0.002/clip (Haiku) | Frames sent to Anthropic |
 | `local` | LM Studio (or any OpenAI-compatible server) | ~3-90s/clip | $0 | Frames go to `--local-base-url`, on-device only if that server runs on this machine |
 
-For huge archives, `api` is fastest. For routine indexing on a Max plan, `cli` is free. For on-device vision, use `local` with a server on your machine. Place lookups and model downloads are separate. Add `--no-geocode` to keep GPS coordinates off the network.
+For huge archives, `api` is fastest. For routine indexing on a Max plan, `cli` is free. For on-device vision, use `local` with a server on your machine. Place lookups and model downloads are separate. `--no-geocode` disables only the Nominatim lookup. It does not keep GPS coordinates off the network: cloud vision, or a `--local-base-url` server on another machine, still receives the recorded coordinates.
 
 The `cli` backend runs `claude -p` locked down: `--permission-mode dontAsk` plus a read-only `--allowedTools Read` allowlist. Untrusted text embedded in the prompt (a transcript snippet, your `.video-context.md`) therefore can't drive tool use: Bash, writes, and edits are denied, so a would-be injection surfaces as a per-file vision error and retries instead of running a command. (The read scope is the whole filesystem, not just the frames: the CLI doesn't honor path-scoped `Read(<dir>/**)` allowlists, and read-only-no-execute is the security boundary that matters here.) Needs a `claude` CLI new enough to support `--permission-mode dontAsk` (check `claude --help`); older builds error loudly rather than degrade silently.
 

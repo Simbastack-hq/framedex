@@ -64,12 +64,12 @@ Every left-out item appears in `omitted` with a reason.
 | `no_identifier` | No usable `path`, and not a Photos asset with a sidecar path. |
 | `unknown_media_type` | `media_type` is set to something other than `image` or `video`. |
 | `malformed_group` | The `group` field lacks a usable `id` or a true or false `primary`. |
-| `group_incomplete` | A member of the group carries `group.incomplete`, which the indexer sets while it re-assesses a group. The whole group is left out until a later run finishes it. A member the editor culled is still listed as `editor_cull`. |
+| `group_incomplete` | A member of the group carries `group.incomplete`, which the indexer sets while it re-assesses a group. The whole group is left out until a later run finishes it. This also applies when the row kept for a repeated id has no group or names another group. A member the editor culled is still listed as `editor_cull`. |
 | `group_primary_missing` | The group's primary is not in the input. No primary is invented. |
 | `group_ambiguous` | More than one member claims to be the primary. |
 | `group_primary_culled` | The editor culled the primary and kept no other frame. |
 
-Items that simply miss `--month` or `--keyword` are counted in `summary.not_matching_filters` and not listed.
+Framedex checks duplicate records and group integrity before it filters candidates. The `omitted` list can therefore include paths from other months or unrelated keywords. The filters limit selections only. Treat the whole report as private. Candidates that fail only the month or keyword filter count toward `summary.not_matching_filters` and are left out of the list.
 A missing `media_type` is read as video, the same as fdx-query, and the evidence says so.
 
 ## Repeated ids
@@ -94,7 +94,8 @@ The pick is the group primary.
 If the editor kept another frame in the group, that frame becomes the pick and its evidence notes that its assessment was copied from the primary.
 The other members are listed in `alternates` unless the editor culled them.
 Members that fdx-query did not return are not listed.
-If any member, or any repeated row of a member, has `group.incomplete` set to anything other than false, the indexer was interrupted mid re-assessment. The whole group is omitted as `group_incomplete` and no member is used as a pick or an alternate. Re-run the indexer on that folder to finish it.
+If any member, or any repeated row of a member, has `group.incomplete` set to anything other than false, the indexer was interrupted mid re-assessment. The whole group is omitted as `group_incomplete` and no member is used as a pick or an alternate. That holds even when the row kept for that id has no group or names a different group in the same folder: the id is left out, and so is every group any of its rows names. Re-run the indexer on that folder to finish it.
+`--month` and `--keyword` are checked on the pick only. Alternates ride along with their pick and are not filtered on their own.
 
 ## Output
 

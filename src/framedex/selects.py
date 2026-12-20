@@ -159,13 +159,20 @@ def select(
     candidates: list[_Candidate] = []
     groups: dict[tuple[str, str], list[tuple[str, dict[str, Any]]]] = {}
     dup_notes: dict[str, list[str]] = {}
-    # Ids where any copy carries group.incomplete. The indexer sets it on a
-    # primary while a group is being re-assessed, so its fields may be stale.
+    # Ids where any copy carries group.incomplete, and the folder-scoped group
+    # keys named by any valid copy of such an id. The indexer sets the flag
+    # while a group is being re-assessed, so every copy's fields may be stale,
+    # whichever copy wins deduplication.
     incomplete: set[str] = set()
+    incomplete_keys: set[tuple[str, str]] = set()
     for ident in sorted(rows):
         copies = sorted(rows[ident], key=_caution_key)
         if any(_incomplete(c.get("group")) for c in copies):
             incomplete.add(ident)
+            parent = str(PurePath(ident).parent)
+            for copy in copies:
+                if _valid_group(copy.get("group")):
+                    incomplete_keys.add((parent, str(copy["group"]["id"])))
         rec = copies[0]
         for _ in copies[1:]:
             omit(ident, "duplicate_path")
@@ -174,7 +181,10 @@ def select(
                 f"{len(copies)} rows for this id, the most cautious was used"
             ]
         g = rec.get("group")
-        if g is None:
+        if g is None and ident in incomplete:
+            editor_cull = rec.get("user_rating") == "cull"
+            omit(ident, "editor_cull" if editor_cull else "group_incomplete")
+        elif g is None:
             candidates.append(_Candidate(ident, rec, notes=dup_notes.get(ident, [])))
         elif not _valid_group(g):
             editor_cull = rec.get("user_rating") == "cull"
@@ -185,9 +195,10 @@ def select(
             groups.setdefault(key, []).append((ident, rec))
 
     # 2. Collapse each burst or RAW/JPEG group to one pick with alternates.
-    for (_, gid), members in groups.items():
+    for key, members in groups.items():
+        gid = key[1]
         culled = {i for i, r in members if r.get("user_rating") == "cull"}
-        if any(i in incomplete for i, _ in members):
+        if key in incomplete_keys or any(i in incomplete for i, _ in members):
             # An interrupted re-assessment. No member is trusted as evidence.
             for ident, _ in members:
                 omit(ident, "editor_cull" if ident in culled else "group_incomplete")

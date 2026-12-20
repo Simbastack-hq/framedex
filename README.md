@@ -1,14 +1,14 @@
 # Framedex
 
-## Vision (not built yet)
+## Our vision
 
 **Framedex is a local-first creative assistant that understands everything you've ever shot and helps you turn it into something worth sharing.**
 
-That is the direction, not the current release. [VISION.md](VISION.md) has a worked example, [ROADMAP.md](ROADMAP.md) separates released, experimental and future work, the [creative assistant PRD](docs/superpowers/specs/2026-12-20-creative-assistant-prd.md) lists the acceptance checks and [issue #32](https://github.com/Simbastack-hq/framedex/issues/32) tracks progress.
+[See the August migration example](VISION.md) · [Roadmap](ROADMAP.md) · [Product requirements](docs/superpowers/specs/2026-12-20-creative-assistant-prd.md) · [Join the discussion](https://github.com/Simbastack-hq/framedex/issues/32)
 
 ## What v0.2 does today
 
-Released v0.2 writes a plain-text `.description.md` sidecar for every clip and photo on your drives or in an Apple Photos library, with place, transcript, faces, a scene description and a keep, review or cull rating, and lets you query and roll them up and send RAW ratings to Lightroom.
+Search photos and clips by keyword, place or rating, then send ratings for supported RAW files to Lightroom. Framedex writes searchable descriptions for photos and videos, with transcripts for speech in video. It keeps these records in plain text next to the originals or in a separate folder for Apple Photos.
 
 > **Local vision on Apple silicon · single-clip experiment.** On a MacBook Pro with an M1 Max and 64 GB of unified memory, we used Qwen4-35B-A3B Unbound (4-bit MLX) to describe, tag and rate a short video with the model server running on the same Mac. [Try it on one clip](#local-vision-on-apple-silicon).
 

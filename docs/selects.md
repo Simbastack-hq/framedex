@@ -20,7 +20,7 @@ fdx-query /Volumes/SSD-2024 --json | fdx-selects \
 
 | Flag | Meaning |
 |---|---|
-| `--month YYYY-MM` | Keep items recorded in this month. The `creation_time` text is read as written with no timezone conversion. It must start with a real calendar date such as `2024-08-14`, optionally followed by `T` or a space, a valid time and `Z` or an offset. Missing or malformed values such as `2024-08`, `2024-08-bad`, `2024-08-32` or `2024-02-30` never match. |
+| `--month YYYY-MM` | Keep items recorded in this month. The `creation_time` text is read as written with no timezone conversion. It must start with a real calendar date such as `2024-08-14`, optionally followed by `T` or a space, a valid time and `Z` or an offset written `+05`, `+0530` or `+05:30` with hours 00 to 23 and minutes 00 to 59. Missing or malformed values such as `2024-08`, `2024-08-bad`, `2024-08-32`, `2024-02-30` or an offset like `+24:00` or `+12:60` never match. |
 | `--keyword WORD` | Keep items whose `keywords` list holds this exact word, ignoring case. Repeat the flag to require several words. |
 | `--photos N` | Show at most N photos. Default 20. Zero is allowed. |
 | `--videos N` | Show at most N clips. Default 10. Zero is allowed. |
@@ -64,6 +64,7 @@ Every left-out item appears in `omitted` with a reason.
 | `no_identifier` | No usable `path`, and not a Photos asset with a sidecar path. |
 | `unknown_media_type` | `media_type` is set to something other than `image` or `video`. |
 | `malformed_group` | The `group` field lacks a usable `id` or a true or false `primary`. |
+| `group_incomplete` | A member of the group carries `group.incomplete`, which the indexer sets while it re-assesses a group. The whole group is left out until a later run finishes it. A member the editor culled is still listed as `editor_cull`. |
 | `group_primary_missing` | The group's primary is not in the input. No primary is invented. |
 | `group_ambiguous` | More than one member claims to be the primary. |
 | `group_primary_culled` | The editor culled the primary and kept no other frame. |
@@ -93,6 +94,7 @@ The pick is the group primary.
 If the editor kept another frame in the group, that frame becomes the pick and its evidence notes that its assessment was copied from the primary.
 The other members are listed in `alternates` unless the editor culled them.
 Members that fdx-query did not return are not listed.
+If any member, or any repeated row of a member, has `group.incomplete` set to anything other than false, the indexer was interrupted mid re-assessment. The whole group is omitted as `group_incomplete` and no member is used as a pick or an alternate. Re-run the indexer on that folder to finish it.
 
 ## Output
 

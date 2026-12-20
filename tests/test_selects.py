@@ -109,6 +109,43 @@ def test_month_uses_recorded_text_and_unknown_never_matches() -> None:
     assert out["summary"]["unknown_dates"] == 9
 
 
+@pytest.mark.parametrize(
+    "ct",
+    [
+        "2024-08-14T07:00:00Z",
+        "2024-08-14T07:00:00+05",
+        "2024-08-14T07:00:00+0530",
+        "2024-08-14T07:00:00-05:30",
+        "2024-08-14T07:00:00+23:59",
+        "2024-08-14T07:00:00-00:00",
+        "2024-08-14T07:00+14:00",
+        "2024-08-14 07:00:00.5+00:00",
+    ],
+)
+def test_valid_offsets_are_accepted(ct: str) -> None:
+    assert selects.recorded_month({"creation_time": ct}) == "2024-08"
+
+
+@pytest.mark.parametrize(
+    "ct",
+    [
+        "2024-08-14T07:00:00+99:99",
+        "2024-08-14T07:00:00+24:00",
+        "2024-08-14T07:00:00+12:60",
+        "2024-08-14T07:00:00-1260",
+        "2024-08-14T07:00:00+24",
+        "2024-08-14T07:00:00+5",
+        "2024-08-14T07:00:00+05:3",
+        "2024-08-14T07:00:00+05:30:00",
+        "2024-08-14T07:00:00z",
+    ],
+)
+def test_malformed_offsets_are_unknown(ct: str) -> None:
+    assert selects.recorded_month({"creation_time": ct}) is None
+    out = selects.select([rec("/a/x.jpg", creation_time=ct)], month="2024-08")
+    assert out["photos"] == [] and reasons(out) == {"/a/x.jpg": "unknown_date"}
+
+
 def test_keyword_is_exact_and_case_insensitive() -> None:
     out = selects.select(
         [
@@ -228,6 +265,38 @@ def test_editor_decisions_inside_a_group() -> None:
         "/e/p.jpg": "editor_cull",
         "/e/s.jpg": "group_primary_culled",
     }
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_incomplete_group_is_omitted_whole(reverse: bool) -> None:
+    """A primary marked group.incomplete by an interrupted re-assessment is
+    never evidence, and neither is any other member of its group."""
+    inc = {**g("b", True), "incomplete": True}
+    records = [
+        rec("/d/p.jpg", group=inc),
+        rec("/d/s1.jpg", group=g("b", False), user_rating="keep"),
+        rec("/d/s2.jpg", group=g("b", False), user_rating="cull"),
+        # The flag on one duplicate row is enough, whichever row is kept.
+        rec("/e/p.jpg", group=g("c", True), user_rating="review"),
+        rec("/e/p.jpg", group={**g("c", True), "incomplete": True}),
+        rec("/e/s.jpg", group=g("c", False)),
+        # A non-boolean flag is read cautiously, an explicit false is not.
+        rec("/f/p.jpg", group={**g("x", True), "incomplete": "yes"}),
+        rec("/h/p.jpg", group={**g("y", True), "incomplete": False}),
+        rec("/h/s.jpg", group=g("y", False)),
+    ]
+    out = selects.select(records[::-1] if reverse else records)
+    assert ids(out) == ["/h/p.jpg"]
+    assert out["photos"][0]["alternates"] == ["/h/s.jpg"]
+    assert reasons(out) == {
+        "/d/p.jpg": "group_incomplete",
+        "/d/s1.jpg": "group_incomplete",
+        "/d/s2.jpg": "editor_cull",
+        "/e/p.jpg": "group_incomplete",
+        "/e/s.jpg": "group_incomplete",
+        "/f/p.jpg": "group_incomplete",
+    }
+    assert out["summary"]["omitted_by_reason"]["duplicate_path"] == 1
 
 
 @pytest.mark.parametrize("reverse", [False, True])

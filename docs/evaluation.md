@@ -52,9 +52,12 @@ Times are half-open, so a span covers its start but not its end. Both ends must 
 
 - Positive queries report asset hits and moment hits within the top `k`. An asset hit means an expected shot appears. A moment hit also needs a returned span that overlaps the expected span. An alternative with no span counts as a moment once the shot matches. A result with no span cannot hit a timed alternative.
 - Negative queries report how many returned a confident result within the top `k`. A result with no confidence counts as confident.
-- Shortlist queries report exact recall and scene recall separately. Exact recall is picks found over picks labelled. Scene recall is scenes with at least one returned shot over scenes that hold a pick. The report also gives how many shots came back so you can compare shortlists of equal size.
-- Every result is scored at the rank it was submitted. A repeat of an earlier shot and span still takes a slot in the top `k`, so it never pulls a later hit forward. On a negative query a confident repeat inside the top `k` counts, even when an earlier copy had low confidence. Shortlists count each returned shot once. Repeats are reported in `duplicates_ignored`.
-- Every rate uses all labelled queries of that kind as the denominator, including abstentions. A kind with no queries reports a rate of null rather than zero.
+- Shortlist queries report exact recall and scene recall separately. For one query, exact recall is picks found over picks labelled and scene recall is scenes with at least one returned shot over scenes that hold a pick. The report also gives how many shots came back so you can compare shortlists of equal size.
+- Every result is scored at the rank it was submitted. A repeat of an earlier shot and span still takes a slot in the top `k`, so it never pulls a later hit forward. On a negative query a confident repeat inside the top `k` counts, even when an earlier copy had low confidence. Shortlists count each returned shot once.
+- `duplicates_ignored` counts entries that repeat an earlier entry with the same shot and the same span in one result, across the whole ranked list. Counting them changes no rank and frees no top `k` slot. The same shot with a different span is not counted as a repeat.
+- Positive and negative rates divide by the number of labelled queries of that kind, including abstentions.
+- Shortlist rates are pooled over all shortlist queries. Exact recall is the total picks found over the total picks labelled. Scene recall is the total scenes covered over the total scenes that hold a pick. A query with more picks therefore weighs more.
+- A rate with a zero denominator is null rather than zero.
 - `per_query` lists each query in ID order.
 
 ## Synthetic example

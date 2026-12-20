@@ -97,9 +97,9 @@ Body follows: `## Description` (Scene/Subjects/Action/Mood/Shot type/Use cases p
 
 | Backend | Quality | Speed | Cost | Privacy |
 |---|---|---|---|---|
-| `cli` (default) | Claude Haiku/Sonnet via Max | ~10-30s per clip | $0 (Max subscription) | Cloud (frames sent to Anthropic) |
-| `api` | Claude Haiku/Sonnet via API | ~2-3s per clip | ~$0.002 (Haiku) / ~$0.008 (Sonnet) per clip | Cloud (frames sent to Anthropic) |
-| `local` | Local model via LM Studio (Gemma 4, Qwen2-VL, etc.) | ~3-90s depending on model | $0 | Fully local |
+| `cli` (default) | Claude Haiku/Sonnet via Max | ~10-30s per clip | $0 (Max subscription) | Cloud (video samples and transcript snippets, or photo previews, sent to Anthropic) |
+| `api` | Claude Haiku/Sonnet via API | ~2-3s per clip | ~$0.002 (Haiku) / ~$0.008 (Sonnet) per clip | Cloud (video samples and transcript snippets, or photo previews, sent to Anthropic) |
+| `local` | Local model via LM Studio (Gemma 4, Qwen2-VL, etc.) | ~3-90s depending on model | $0 | Sent to `--local-base-url`. On-device only when that server runs on this machine |
 
 `--vision-model haiku|sonnet` picks Claude model for `cli`/`api`. `--local-model NAME` picks LM Studio model. The script auto-strips `ANTHROPIC_API_KEY` from `claude -p` subprocess env so CLI mode hits Max OAuth even if API key is set globally.
 
@@ -161,7 +161,8 @@ fdx /Volumes/SSD-2024
 # Higher accuracy via Max — slower, $0
 fdx /Volumes/SSD-2024 --vision-model sonnet
 
-# Local vision model (Gemma, Qwen and others). Frames stay on this machine.
+# Local vision model (Gemma, Qwen and others). Frames stay on this machine only
+# when the server at --local-base-url (default localhost:1234) runs here.
 # Place lookups still go online unless you add --no-geocode
 fdx /Volumes/SSD-2024 --backend local
 
@@ -321,8 +322,8 @@ Drop `.video-context.md` at the root of any scan target with a paragraph describ
 |---|---|
 | ffmpeg / exiftool / Whisper / pyannote / insightface | Local |
 | Nominatim reverse geocoding | Sends lat/lon (not video). Skip with `--no-geocode`. |
-| Vision (`--backend cli`/`api`) | Frames sent to Anthropic. By default not used for training. |
-| Vision (`--backend local`) | Frames stay on this machine. Geocoding and model downloads can still use the network. |
+| Vision (`--backend cli`/`api`) | Sent to Anthropic. Per clip, 5 frames plus transcript and translation snippets. Per photo or group, one preview. Both with GPS and place name. Clips also send any `.video-context.md` text. |
+| Vision (`--backend local`) | The same material goes to `--local-base-url`. It stays on this machine only when that server runs here. Geocoding and model downloads are separate and can still use the network. |
 | Face DB (`~/.framedex/faces.db`) | Local only, never uploaded. Back up the file manually if you care. |
 
 ## Multiple SSDs

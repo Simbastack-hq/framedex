@@ -41,11 +41,12 @@ TIERS = (
 )
 _MONTH_ARG = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 # A recorded capture time as written, no timezone conversion. A real calendar
-# date, then optionally "T" or a space, HH:MM[:SS][.frac] and Z or an offset.
+# date, then optionally "T" or a space, HH:MM[:SS][.frac] and Z or an offset
+# (+HH, +HHMM or +HH:MM, hours 00-23 and minutes 00-59).
 _RECORDED_TIME = re.compile(
     r"(\d{4})-(\d{2})-(\d{2})"
     r"(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:[.,]\d{1,9})?)?"
-    r"(?:Z|[+-]\d{2}(?::?\d{2})?)?)?"
+    r"(?:Z|[+-](\d{2})(?::?(\d{2}))?)?)?"
 )
 # Most cautious first. Used to pick one row when an id repeats in the input.
 _CAUTION = {"cull": 0, "review": 1, "keep": 2}
@@ -72,19 +73,19 @@ def _identifier(rec: dict[str, Any]) -> str | None:
 
 def recorded_month(rec: dict[str, Any]) -> str | None:
     """YYYY-MM from `creation_time` exactly as recorded, or None when the
-    value is missing or malformed (2024-08, 2024-08-bad, 2024-08-32)."""
+    value is missing or malformed (2024-08, 2024-08-bad, 2024-08-32, +24:00)."""
     ct = rec.get("creation_time")
     m = _RECORDED_TIME.fullmatch(ct.strip()) if isinstance(ct, str) else None
     if m is None:
         return None
-    year, month, day, hour, minute, second = (
+    year, month, day, hour, minute, second, off_h, off_m = (
         int(v) if v is not None else 0 for v in m.groups()
     )
     try:
         date(year, month, day)
     except ValueError:
         return None
-    if hour > 23 or minute > 59 or second > 59:
+    if hour > 23 or minute > 59 or second > 59 or off_h > 23 or off_m > 59:
         return None
     return f"{year:04d}-{month:02d}"
 
@@ -123,6 +124,12 @@ def _valid_group(g: Any) -> bool:
     )
 
 
+def _incomplete(g: Any) -> bool:
+    """True when a group block says it is incomplete. Any value other than an
+    explicit false is treated as incomplete, the cautious reading."""
+    return isinstance(g, dict) and g.get("incomplete", False) is not False
+
+
 def select(
     records: list[Any],
     month: str | None = None,
@@ -152,8 +159,13 @@ def select(
     candidates: list[_Candidate] = []
     groups: dict[tuple[str, str], list[tuple[str, dict[str, Any]]]] = {}
     dup_notes: dict[str, list[str]] = {}
+    # Ids where any copy carries group.incomplete. The indexer sets it on a
+    # primary while a group is being re-assessed, so its fields may be stale.
+    incomplete: set[str] = set()
     for ident in sorted(rows):
         copies = sorted(rows[ident], key=_caution_key)
+        if any(_incomplete(c.get("group")) for c in copies):
+            incomplete.add(ident)
         rec = copies[0]
         for _ in copies[1:]:
             omit(ident, "duplicate_path")
@@ -174,13 +186,18 @@ def select(
 
     # 2. Collapse each burst or RAW/JPEG group to one pick with alternates.
     for (_, gid), members in groups.items():
+        culled = {i for i, r in members if r.get("user_rating") == "cull"}
+        if any(i in incomplete for i, _ in members):
+            # An interrupted re-assessment. No member is trusted as evidence.
+            for ident, _ in members:
+                omit(ident, "editor_cull" if ident in culled else "group_incomplete")
+            continue
         primaries = [m for m in members if m[1]["group"]["primary"]]
         if len(primaries) != 1:
             reason = "group_primary_missing" if not primaries else "group_ambiguous"
             for ident, _ in members:
                 omit(ident, reason)
             continue
-        culled = {i for i, r in members if r.get("user_rating") == "cull"}
         kept = sorted(i for i, r in members if r.get("user_rating") == "keep")
         primary = primaries[0]
         pick = next(m for m in members if m[0] == kept[0]) if kept else primary

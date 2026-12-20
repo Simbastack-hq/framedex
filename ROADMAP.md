@@ -16,7 +16,7 @@ Every item sits in one of four groups.
 | Index clips and stills from folders into plain-text sidecars next to the originals | `fdx` |
 | Index an Apple Photos library without exporting it, with sidecars in a separate mirror tree | `fdx-photos` |
 | Share one assessment across a burst or a RAW+JPEG pair | `fdx` (on by default, `--no-group` opts out) |
-| Filter by rating, person, place, keyword, lighting and language | `fdx-query` |
+| Filter by rating, face cluster ID, place, keyword, lighting and language | `fdx-query` |
 | See what a drive holds | `fdx-master`, `fdx-summary` |
 | Send ratings and keywords to Lightroom Classic for proprietary RAW | `fdx-xmp` |
 | Query, compare on a contact sheet and record your own rating from an MCP host | `fdx-mcp` |

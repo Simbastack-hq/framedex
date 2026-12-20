@@ -229,6 +229,9 @@ def test_rejected_members_never_ride_under_a_recommended_leader() -> None:
     records = [
         rec("/s/p.jpg", "keep", group=grp(7, True)),
         rec("/s/q.jpg", "keep", user="cull", group=grp(7, False)),
+        # Defensive, inconsistent input. The indexer copies the primary's
+        # model rating onto stubs, so a model cull stub under a model keep
+        # primary only comes from older or hand-edited sidecars.
         rec("/s/r.jpg", "cull", group=grp(7, False)),
         rec("/s/s.jpg", "review", group=grp(7, False)),
     ]
@@ -240,6 +243,93 @@ def test_rejected_members_never_ride_under_a_recommended_leader() -> None:
     assert (q["id"], q["rating"], q["alternates"]) == ("/s/q.jpg", "cull", [])
     assert (r["id"], r["rating_source"]) == ("/s/r.jpg", "model")
     assert out["suggested"] == ["/s/p.jpg"]
+
+
+def indexed_burst(n: int, model: str, users: dict[int, str]) -> list[Rec]:
+    """A burst as the indexer writes it. Frame 0 is the primary with the
+    member list. Every stub copies the primary's model rating and points at
+    it. `users` maps a frame number to an editor rating."""
+    names = [f"{i:03d}.jpg" for i in range(n)]
+    out = []
+    for i, name in enumerate(names):
+        g = grp("b1", i == 0, sharpness=120.5)
+        if i == 0:
+            g["members"] = names
+        else:
+            g["primary_file"] = names[0]
+        out.append(
+            rec(f"/b/{name}", model, users.get(i), _scene="Herd at dusk.", group=g)
+        )
+    return out
+
+
+def test_model_cull_burst_stays_one_stack_with_editor_culls_apart() -> None:
+    records = indexed_burst(100, "cull", {7: "cull", 40: "cull", 55: "review"})
+    out = cull.build(records)
+    check_contract(out, records)
+    assert out["suggested"] == [] and out["gaps"] == []
+    e7, e40, lead = out["sheet"]["photos"]
+    assert (lead["id"], lead["rating"], lead["rating_source"]) == (
+        "/b/000.jpg",
+        "cull",
+        "model",
+    )
+    assert len(lead["alternates"]) == 97
+    assert "/b/055.jpg" in lead["alternates"]
+    assert lead["scene"] == "Herd at dusk."
+    assert lead["evidence"] == [
+        "model rated cull",
+        "burst group: 97 alternate(s) stacked",
+        "96 alternate(s) carry the model cull copied from the group primary, "
+        "not assessed on their own",
+    ]
+    # Explicit editor culls stay findable on their own, scene dropped.
+    for p, ident in ((e7, "/b/007.jpg"), (e40, "/b/040.jpg")):
+        assert (p["id"], p["rating_source"], p["alternates"]) == (ident, "editor", [])
+        assert p["scene"] is None
+    assert out["sheet"]["summary"]["rejected_stacks"] == 3
+
+
+def test_editor_keep_in_a_model_cull_burst_splits_every_reject() -> None:
+    records = indexed_burst(5, "cull", {3: "keep", 4: "cull"})
+    out = cull.build(records, 5)
+    check_contract(out, records)
+    # The leader is recommended, so no reject rides under it. Nothing is
+    # promoted beyond the editor's own keep.
+    assert out["suggested"] == ["/b/003.jpg"]
+    lead, *rest = out["sheet"]["photos"]
+    assert (lead["id"], lead["alternates"]) == ("/b/003.jpg", [])
+    assert COPIED in lead["evidence"]
+    assert [(p["id"], p["rating_source"]) for p in rest] == [
+        ("/b/004.jpg", "editor"),
+        ("/b/000.jpg", "model"),
+        ("/b/001.jpg", "model"),
+        ("/b/002.jpg", "model"),
+    ]
+    assert all(p["alternates"] == [] and p["rating"] == "cull" for p in rest)
+
+
+def test_editor_culled_primary_keeps_model_cull_stubs_apart() -> None:
+    records = indexed_burst(3, "cull", {0: "cull"})
+    out = cull.build(records)
+    check_contract(out, records)
+    assert [(p["id"], p["alternates"]) for p in out["sheet"]["photos"]] == [
+        ("/b/000.jpg", []),
+        ("/b/001.jpg", []),
+        ("/b/002.jpg", []),
+    ]
+
+
+def test_model_cull_burst_respects_the_alternate_limit() -> None:
+    records = indexed_burst(203, "cull", {})
+    out = cull.build(records)
+    check_contract(out, records)
+    (lead,) = out["sheet"]["photos"]
+    assert len(lead["alternates"]) == 200 and out["suggested"] == []
+    assert out["gaps"] == [
+        {"id": "/b/201.jpg", "reason": "alternate_over_limit"},
+        {"id": "/b/202.jpg", "reason": "alternate_over_limit"},
+    ]
 
 
 def test_culled_primary_and_broken_groups_are_never_suggested() -> None:

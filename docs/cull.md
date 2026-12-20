@@ -50,7 +50,8 @@ The envelope is separate from the `fdx-selects` shortlist on purpose. A contact 
 - An incomplete group marker on any copy excludes every frame linked to that group, as in `fdx-selects`.
 - A group needs exactly one primary. An editor `keep` on another member makes that member the leader.
   Its evidence then carries the same note as `fdx-selects`, `editor kept this non-primary frame, its assessment is copied`, because the indexer copied that frame's assessment from the primary.
-- A rejected member of a group never sits under the leader as an alternate. It gets its own stack with `rating` set to `cull`.
+- The indexer copies the primary's model rating onto every other frame of a burst or RAW+JPEG pair. When the leader is that primary and its rating is a model `cull`, the other frames carrying the same copied model `cull` stay under it as alternates. A burst of 100 then stays one stack to compare side by side, not 100 cards. The leader's evidence counts how many alternates carry the copied cull. These frames are never suggested.
+- Every other rejected member gets its own stack with `rating` set to `cull`. That covers every editor `cull`, so each one stays findable. It also covers every reject under a leader with any other rating, such as an editor `keep` or an editor `cull` on the primary, and a model `cull` that older or hand-edited sidecars put under a primary rated `keep` or `review`. A rejected frame never sits under a recommended leader.
 - When that rejected member is not the primary, its scene is dropped, since it describes the primary. Its evidence says the assessment came from the group primary. A model `cull` is noted as copied from the primary. An editor `cull` is noted as the editor's own choice, with the other fields copied.
 - If the leader itself is rejected, the stack ranks with the rejects and is never suggested.
 - An editor cull that cannot be stacked shows in `gaps` as `editor_cull`.

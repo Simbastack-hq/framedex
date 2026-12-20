@@ -39,9 +39,9 @@ A manifest may hold up to 12,000 stacks, 100,000 gap rows and 60 MB. A shortlist
 
 ## The demo shoot
 
-The page opens on a synthetic whole shoot made from the same nine tiles. Suggested holds four stacks. All adds the giraffe at sunset, which is unrated, untimed and outside the suggestions, and two earlier culls, one river frame rejected by the editor and one roller frame rejected by the model. Five input rows are not on the sheet, a clip, two frames of an interrupted burst, a repeated row and a row without an id. The shortlist demo below is one menu item away.
+The page opens on a synthetic whole shoot made from the same nine tiles. Suggested holds four stacks. All adds the giraffe at sunset, which is unrated, untimed and outside the suggestions, and two earlier culls, a river frame and a roller frame, both rejected by the editor. The roller frame is not its burst's primary, so it carries no description of its own and its evidence says the rest was copied from the primary. Five input rows are not on the sheet, a clip, two frames of an interrupted burst, a repeated row and a row without an id. The shortlist demo below is one menu item away.
 
-The demo is synthetic. Its nine frames are tiles of one computer made contact print that is embedded in the page. None of them is a real photograph and none comes from an archive. The page says so in the top bar, above the frames, in the larger view and in the text alternative of every demo image. Decisions exported from the demo carry `"demo": true` and `demo` in the file name.
+The demo is synthetic. Its ratings, evidence and reasons are illustrative. They follow the shape of `python -m framedex.cull` output but are not the exact output of any run. Its nine frames are tiles of one computer made contact print that is embedded in the page. None of them is a real photograph and none comes from an archive. The page says so in the top bar, above the frames, in the larger view and in the text alternative of every demo image. Decisions exported from the demo carry `"demo": true` and `demo` in the file name.
 
 The print is a 3 by 3 grid. Each tile is 3:2 and so is the whole print. The top row is the river burst `IMG_0412`, `IMG_0413` and `IMG_0414`. The middle row is the lioness `IMG_0520`, the elephants `IMG_0601` and the giraffe `IMG_0810`. The bottom row is the roller burst `IMG_0733`, `IMG_0734` and `IMG_0735`. The page draws the print at three times the size of a frame and shifts it so one tile shows.
 
@@ -55,7 +55,7 @@ A copy of the page in which the print has not been embedded still works. Its dem
 
 Each card is one suggestion from the shortlist, in shortlist order.
 
-- The chosen frame, large. The page decodes no video and no RAW. Clips stay offline. A RAW stays offline unless its paired JPEG can stand in as a labelled proxy, see [RAW + JPEG proxies](#raw--jpeg-proxies). An offline frame is an empty box crossed corner to corner, with a short word for the reason.
+- The chosen frame, large. The page decodes no video and no RAW. Clips stay offline. A RAW stays offline unless you attach its helper preview, see [RAW previews from a helper file](#raw-previews-from-a-helper-file), or its paired JPEG can stand in as a labelled proxy, see [RAW + JPEG proxies](#raw--jpeg-proxies). An offline frame is an empty box crossed corner to corner, with a short word for the reason.
 - The rank and the file name. Folders stay out of the ordinary view. The full ids are kept in the exported decisions.
 - Two small controls at the right. The pin locks the stack. The round check shows that the stack is picked and unpicks it.
 - One quiet line with the rating and who gave it, the kind of stack and the recorded time. An editor rating is brighter than a model rating. Select the line to open the details.
@@ -108,7 +108,7 @@ Open it with Enter on a focused card, a double click on the frame or the corner 
 | Undo the last change | The undo arrow in the top bar | Z, Ctrl+Z or Cmd+Z |
 | Open sheet details and keys | Menu, then Sheet details and keys | ? |
 
-Every suggestion of a shortlist starts picked. A whole shoot starts with nothing picked. A pin locks the stack as picked with its chosen frame. Unpin it before unpicking or swapping. Unpicked means not chosen for this brief. It is not a cull and it changes nothing in the archive. Undo goes back one change at a time. The browser warns before closing the page with changes to an opened shortlist that were not exported. Opening another shortlist, the demo or a decisions file asks first when there are such changes. It asks once the new file has been read and checked, so edits made while it loads are covered too.
+Every suggestion of a shortlist starts picked. A whole shoot starts with nothing picked. Pinning also picks the stack. A pin locks the stack as picked with its chosen frame. Unpin it before unpicking or swapping. Unpicked means not chosen for this brief. It is not a cull and it changes nothing in the archive. Undo goes back one change at a time. The browser warns before closing the page with changes to an opened shortlist that were not exported. Opening another shortlist, the demo or a decisions file asks first when there are such changes. It asks once the new file has been read and checked, so edits made while it loads are covered too.
 
 ## Menu and sheet details
 
@@ -152,6 +152,7 @@ Previews come only from files you pick or drop yourself. The page never opens a 
 
 - A file is shown when its name exactly matches the file name of one id in the shortlist, case included. The folder is not compared, because a chosen file carries no folder.
 - Two ids with the same file name in different folders stay offline. The card adds "name shared" beside the name.
+- Names are counted over every distinct id the file holds, not only the ids on the sheet. For a shortlist that adds the ids in `omitted`. For a whole shoot it adds the gap ids, except the `#` row names of rows without an id. An id that appears twice, such as a `duplicate` gap of a frame on the sheet, counts once and does not block its own match.
 - A name stays offline as AMBIGUOUS once more than one chosen file carries it. That holds even when size and date match and even when you picked the same file twice, in one go or in a later Attach previews. The page never decides two files are the same from their metadata. A preview that was already on screen is removed the moment its name turns ambiguous, before any new file is checked.
 - Only `.jpg`, `.jpeg` and `.png` ids are previewed. The file's first bytes must really be JPEG or PNG and the browser must decode it. A file that cannot be read or decoded is refused and is not counted as shown.
 - Video ids show VIDEO. Ids with a camera RAW extension such as `.CR3`, `.NEF`, `.ARW` or `.DNG` show RAW. Everything else, including HEIC, TIFF and Apple Photos library items, shows UNSUPPORTED.
@@ -172,7 +173,7 @@ The page never decodes a RAW file. A RAW can borrow its JPEG as a proxy only in 
 
 - The stack is a `raw_jpeg` group from `fdx-selects` with exactly two files, one RAW and one `.jpg` or `.jpeg`.
 - Both ids sit in the same folder and share the same name before the extension, case included.
-- Neither file name is shared with another id in the shortlist.
+- Neither file name is shared with another id in the file, counting ids left out of the sheet.
 - The JPEG itself is shown, so it matched one chosen file and decoded.
 
 The proxy carries a thin amber outline and a JPEG proxy label. The larger view adds the JPEG's file name to the label. The RAW stays the chosen frame. Its id, rating and decision are unchanged and the exported decisions name the RAW. Bursts, other group kinds, pairs of three or more, near names and shared names never lend a proxy. A RAW without a proxy shows RAW.
@@ -183,7 +184,8 @@ An offline RAW preview helper can write `NAME.CR3.jpg` for `NAME.CR3`. Attach th
 
 - It wins over a pair proxy, so a RAW + JPEG pair shows the RAW's own preview once it is attached.
 - Two chosen files with that name make it AMBIGUOUS, as with any preview.
-- It is refused when the RAW name is shared with another id, or when any record already carries the helper name in any case, such as a real `NAME.CR3.jpg` or `NAME.cr3.JPG`. That record keeps its own file. The RAW falls back to its pair proxy or shows RAW.
+- It is refused when the RAW name is shared with another id. The RAW then falls back to its pair proxy or shows RAW.
+- When another id carries the helper name in any case, such as a real `NAME.CR3.jpg` or `NAME.cr3.JPG`, a chosen file with that name could be either one. Neither the RAW nor that record shows it. Both read AMBIGUOUS and the RAW borrows no pair proxy. This holds when either id is left out of the sheet.
 - `NAME.CR3.JPG`, `NAME.jpg` and other near names never count.
 
 ### Snapshot behavior
@@ -211,7 +213,7 @@ A whole-shoot manifest is checked the same way and more. It is refused when any 
 - A gap is not exactly an `id` and a lower case `reason`. A gap other than `duplicate` names an id that is on the sheet. A `duplicate` names an id found nowhere else in the manifest.
 - `input_records` is not the frames on the sheet plus the gaps.
 
-The summary is read on a best effort basis. Counts and filters that are missing or have the wrong type are left out of the sheet details and never refuse the file. The entries in `omitted` are not shown or checked beyond being a list.
+The summary is read on a best effort basis. Counts and filters that are missing or have the wrong type are left out of the sheet details and never refuse the file. The entries in `omitted` are not shown or checked beyond being a list. Their string ids only count toward shared preview names.
 
 The page builds every element with text nodes and never inserts markup from the file. A content security policy blocks any network request and allows images only from local blobs and the embedded demo print. The page loads no fonts, no scripts and no styles from anywhere else. Its icons are drawn by the page itself.
 
@@ -222,7 +224,7 @@ The page builds every element with text nodes and never inserts markup from the 
 - Checking thousands of attached previews runs one file at a time and can take a while. Only 60 cards are drawn at once.
 - The view switch, pager and keys of a whole shoot are checked in a real browser, not in the Node tests.
 - Metadata only. Ranking and descriptions come from `fdx-selects`. Nothing here judges composition.
-- Previews are JPEG and PNG only. No video, RAW, HEIC, TIFF or Apple Photos previews. A RAW shows only through its paired JPEG, labelled as a proxy.
+- Previews are JPEG and PNG only. No video, HEIC, TIFF or Apple Photos previews. A RAW is never decoded. It shows only through its own helper preview file or its paired JPEG, each labelled in amber.
 - Previews match by exact file name, not by folder or content. A match does not prove the file is the frame the record describes.
 - Only Chromium has been checked. Firefox and Safari are untested.
 - The page works on a snapshot. It does not notice when the shortlist or a preview file changes on disk.

@@ -368,10 +368,10 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
         <li>Open the JSON from <code>fdx-selects</code> or drop it on the page. Every item is checked and the file is refused if any item is malformed. Summary counts are shown on a best effort basis and bad ones are skipped. Nothing is uploaded or stored in the browser.</li>
         <li>Each card is one suggestion. Bursts and RAW + JPEG pairs are stacked. A stack is not a scene. The frames of a stack sit under the card. The larger view puts them side by side at full size. Open it with <kbd>Enter</kbd>, a double click or the corner button on a frame.</li>
         <li>The line under a file name opens the indexer's description and the reasons the frame was suggested. That text is copied from the records. The frame is what you judge. When the text belongs to another frame, the card says so in amber.</li>
-        <li>Every suggestion starts picked. A pinned stack is outlined in orange and locked until you unpin it. An unpicked stack is dimmed. Unpicked is not a cull and changes nothing in the archive.</li>
+        <li>Every suggestion starts picked. Pinning also picks the stack. A pinned stack is outlined in orange and locked until you unpin it. An unpicked stack is dimmed. Unpicked is not a cull and changes nothing in the archive.</li>
         <li>A whole-shoot manifest from <code>python -m framedex.cull</code> starts with nothing picked. Suggested is the first pass. Second look holds what you flagged. All lists every stack in recorded order with untimed ones last. Picked holds your choices. A pick outside the suggestions is marked Rescued. Earlier culls stay visible as evidence and can be picked. Rows that are not on the sheet are listed here by file name and reason. Counts cover only the submitted records.</li>
-        <li>A RAW also shows when you attach the exact <code>NAME.CR3.jpg</code> written by a RAW preview helper for <code>NAME.CR3</code>. It is labelled RAW preview and wins over a pair proxy. It is refused when the RAW name is shared or a record already carries that preview name.</li>
-        <li>Attach previews picks JPEG or PNG files you choose. A file shows only when its name matches exactly one item, case included, you have chosen exactly one file with that name and the browser can draw it. The match is by name only and does not prove it is the same frame. Video, HEIC, TIFF, Photos items, missing and ambiguous files stay offline. Choosing a second file with a name already chosen makes that name ambiguous at once, even if it is the same file. Clear previews or reopen the shortlist to choose again.</li>
+        <li>A RAW also shows when you attach the exact <code>NAME.CR3.jpg</code> written by a RAW preview helper for <code>NAME.CR3</code>. It is labelled RAW preview and wins over a pair proxy. It is refused when the RAW name is shared. When the file also names another record in any case, such as a real <code>NAME.CR3.jpg</code>, the file could belong to either, so neither the RAW nor that record shows it and both read AMBIGUOUS. Records left out of the sheet count too.</li>
+        <li>Attach previews picks JPEG or PNG files you choose. A file shows only when its name matches exactly one item, case included, counting items left out of the sheet, you have chosen exactly one file with that name and the browser can draw it. The match is by name only and does not prove it is the same frame. Video, HEIC, TIFF, Photos items, missing and ambiguous files stay offline. Choosing a second file with a name already chosen makes that name ambiguous at once, even if it is the same file. Clear previews or reopen the shortlist to choose again.</li>
         <li>A RAW file is never decoded. In a RAW + JPEG pair with the same name, the RAW shows its JPEG with an amber JPEG proxy label once that JPEG is shown. The RAW stays the chosen frame with its own rating and decision. Bursts and near names never lend a proxy.</li>
         <li>The page works on a snapshot. It reads the shortlist once. A preview stops showing if its file moves or changes after you attach it. Attach it again after Clear previews. Drop a shortlist on its own, not together with previews.</li>
         <li>Only Chromium has been checked. Firefox and Safari are untested.</li>
@@ -399,7 +399,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   const LATEST_TIME = '+275760-09-13T00:00:00.000Z'; // longest toISOString() output
   const SECTIONS = [['photos', 'image'], ['videos', 'video']];
   const COPIED = 'editor kept this non-primary frame, its assessment is copied';
-  const COPIED_CULL = 'editor kept this non-primary frame'; // the fdx-cull wording of the same note
+  const COPIED_CULL = 'editor kept this non-primary frame'; // older fdx-cull wording of the same note, still read
   const PREVIEWABLE = { jpg: 'jpeg', jpeg: 'jpeg', png: 'png' };
   // Camera RAW extensions. Only these count as RAW. HEIC, TIFF, Photos library ids and the rest are unsupported.
   const RAW_EXT = new Set(['3fr', 'arw', 'cr2', 'cr3', 'crw', 'dcr', 'dng', 'erf', 'fff', 'iiq', 'k25', 'kdc', 'mef', 'mos', 'mrw',
@@ -707,21 +707,38 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     return other;
   }
 
+  /* Ids the file names but does not put on the sheet. For a whole shoot the
+     gap ids, without the #row names of rows that had no id. For a shortlist
+     the string ids of omitted entries. Call only after the file was accepted.
+     They only make names ambiguous and are never shown. */
+  function heldOutIds(data) {
+    const list = isObj(data) && data.format === CULL ? data.gaps : (isObj(data) && Array.isArray(data.omitted) ? data.omitted : []);
+    if (!Array.isArray(list)) return [];
+    return list.filter((g) => isObj(g) && typeof g.id === 'string' && g.id.trim() && !/^#\d+$/.test(g.id)).map((g) => g.id);
+  }
+
   /* Suggest a preview file for each id by exact file name. files is every
      {name} chosen since the shortlist opened or previews were last cleared.
+     heldOut lists ids of the same file that are not on the sheet. Names are
+     counted over the distinct ids of both, so a repeated id counts once.
      Two chosen files with one name stay ambiguous, even when size and date
      agree, because metadata cannot prove they are the same file. A match is
      a name suggestion, not proof of identity. Nothing is guessed. A RAW in an
      exact known pair is marked raw-proxy and names its JPEG. It shows that
      JPEG only while the JPEG itself is shown. */
-  function matchPreviews(stacks, files) {
-    const nameCount = new Map(), lower = new Set();
-    for (const s of stacks) {
-      for (const id of members(s)) {
-        nameCount.set(basename(id), (nameCount.get(basename(id)) || 0) + 1);
-        lower.add(basename(id).toLowerCase());
-      }
+  function matchPreviews(stacks, files, heldOut) {
+    const ids = new Set(stacks.flatMap((s) => members(s)));
+    for (const id of heldOut || []) if (typeof id === 'string') ids.add(id);
+    const nameCount = new Map(), lower = new Set(), helpers = new Set();
+    for (const id of ids) {
+      const name = basename(id);
+      nameCount.set(name, (nameCount.get(name) || 0) + 1);
+      lower.add(name.toLowerCase());
+      if (RAW_EXT.has(extension(name))) helpers.add((name + '.jpg').toLowerCase());
     }
+    /* A name that is both a record and the helper name of a RAW, in any case,
+       could be either file. It is reserved for neither record. */
+    const clash = (name) => helpers.has(name.toLowerCase()) && lower.has(name.toLowerCase());
     const byFileName = new Map();
     files.forEach((f, index) => {
       const list = byFileName.get(f.name) || [];
@@ -739,15 +756,18 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
         else if (RAW_EXT.has(extension(name))) {
           /* A RAW preview helper writes NAME.CR3.jpg next to NAME.CR3. That
              exact file wins over a pair proxy. It is refused when the RAW name
-             is shared or a record carries the helper name in any case. */
+             is shared. When a record carries the helper name in any case the
+             RAW shows the clash and never borrows a proxy instead. */
           const helper = name + '.jpg';
-          const own = nameCount.get(name) === 1 && !lower.has(helper.toLowerCase()) ? byFileName.get(helper) || [] : [];
+          const own = nameCount.get(name) === 1 ? byFileName.get(helper) || [] : [];
           const proxy = rawProxy(s, id, nameCount);
-          if (own.length) helperNames.add(helper);
-          if (own.length > 1) r = { status: 'file-ambiguous' };
+          if (own.length && !clash(helper)) helperNames.add(helper);
+          if (clash(helper)) r = { status: 'helper-shared' };
+          else if (own.length > 1) r = { status: 'file-ambiguous' };
           else if (own.length === 1) r = { status: 'matched', index: own[0].index, expect: 'jpeg', rawPreview: helper };
           else r = proxy ? { status: 'raw-proxy', proxy } : { status: 'raw' };
         } else if (!expect) r = { status: 'unsupported' };
+        else if (clash(name)) r = { status: 'helper-shared' };
         else if (nameCount.get(name) > 1) r = { status: 'name-shared' };
         else if (list.length === 0) r = { status: 'offline' };
         else if (list.length > 1) r = { status: 'file-ambiguous' };
@@ -756,7 +776,8 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
       }
     }
     const unusedFiles = [...byFileName.keys()].filter((n) => !nameCount.has(n) && !helperNames.has(n)).length;
-    return { byId, unusedFiles };
+    const shared = new Set([...nameCount].filter(([, n]) => n > 1).map(([n]) => n));
+    return { byId, unusedFiles, shared };
   }
 
   /* Runs before any await when files are attached. A shown preview carries over
@@ -791,7 +812,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
       if (r.status === 'shown' && r.url) { t.shown++; if (r.rawPreview) t.rawPreviews++; }
       else if (r.status === 'raw-proxy') { const j = byId.get(r.proxy); if (j && j.status === 'shown' && j.url) t.proxies++; }
       else if (r.status === 'offline') t.offline++;
-      else if (r.status === 'name-shared') t.shared++;
+      else if (r.status === 'name-shared' || r.status === 'helper-shared') t.shared++;
       else if (r.status === 'file-ambiguous') t.ambiguous++;
       else if (['bad', 'too-big', 'unreadable', 'undecodable'].includes(r.status)) t.refused++;
       else if (r.status === 'matched') t.checking++;
@@ -921,10 +942,12 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     };
   }
 
-  /* Synthetic fdx-cull output for the demo, as python -m framedex.cull
-     --photos 4 would write it for the same frames. The giraffe is unrated and
-     untimed, so it sits outside the suggestions. One river frame carries an
-     editor cull and one roller frame a model cull, both shown on their own. */
+  /* Synthetic fdx-cull output for the demo. It is illustrative, shaped like
+     python -m framedex.cull --photos 4 output but not copied from a real run.
+     The giraffe is unrated and untimed, so it sits outside the suggestions.
+     One river frame and one roller frame carry editor culls, both shown on
+     their own. The roller is a non-primary, so its scene is dropped and its
+     evidence says the rest was copied from the primary. */
   function demoCull() {
     const D = DEMO_DIR;
     const item = (o) => Object.assign({ media_type: 'image', group: null, alternates: [], scene: null }, o);
@@ -932,7 +955,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
       item({ id: D + 'IMG_0413.JPG', rating: 'keep', rating_source: 'editor', creation_time: '2024-08-14T06:52:10',
         scene: 'Wildebeest leaping from the bank into the river at dawn, spray catching the low sun.',
         group: { kind: 'burst', id: 'b12' }, alternates: [D + 'IMG_0412.JPG'],
-        evidence: ['editor rated keep', 'burst group: 1 alternate(s) stacked', COPIED_CULL] }),
+        evidence: ['editor rated keep', 'burst group: 1 alternate(s) stacked', COPIED] }),
       item({ id: D + 'IMG_0520.JPG', rating: 'keep', rating_source: 'model', creation_time: '2024-08-14T17:31:02',
         scene: 'Lioness resting on a termite mound in golden grass, looking left.',
         group: { kind: 'raw_jpeg', id: 'p3' }, alternates: [D + 'IMG_0520.CR3'],
@@ -949,9 +972,9 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
         evidence: ['unrated', 'no valid rating, ranked last', 'creation time unknown, sorted last in its tier'] }),
       item({ id: D + 'IMG_0414.JPG', rating: 'cull', rating_source: 'editor', creation_time: '2024-08-14T06:52:11',
         group: { kind: 'burst', id: 'b12' }, evidence: ['editor rated cull', 'rejected member of burst group, shown on its own'] }),
-      item({ id: D + 'IMG_0735.JPG', rating: 'cull', rating_source: 'model', creation_time: '2024-08-16T08:14:28',
-        scene: 'Roller in flight past the branch, wings blurred.',
-        group: { kind: 'burst', id: 'b31' }, evidence: ['model rated cull', 'rejected member of burst group, shown on its own'] }),
+      item({ id: D + 'IMG_0735.JPG', rating: 'cull', rating_source: 'editor', creation_time: '2024-08-16T08:14:28',
+        group: { kind: 'burst', id: 'b31' }, evidence: ['editor rated cull', 'rejected member of burst group, shown on its own',
+          'editor rejected this non-primary frame, its other assessment fields are copied from the group primary, scene dropped'] }),
     ].map((p, n) => Object.assign(p, { rank: n + 1 }));
     const gaps = [
       { id: D + 'IMG_0601.JPG', reason: 'duplicate' },
@@ -994,7 +1017,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   root.FdxCore = Object.freeze({
     FORMAT, VERSION, CULL, CULL_VERSION, LIMITS, VIEWS, parseJson, validateShortlist, validateCull, readSummary, canonical, fingerprint, basename,
     members, initialState, buildDecisions, serializeDecisions, decisionsCeiling, parseDecisions, chronoOrder, viewList, viewCounts, neighbour,
-    matchPreviews, carryPreviews, tallyPreviews, attachHint, emptyNote, classifyDrop, sniff, fitTiles, demoShortlist, demoCull, demoPlate,
+    heldOutIds, matchPreviews, carryPreviews, tallyPreviews, attachHint, emptyNote, classifyDrop, sniff, fitTiles, demoShortlist, demoCull, demoPlate,
   });
 })(globalThis);
 </script>
@@ -1013,7 +1036,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   /* cull holds the checked fdx-cull manifest, or null for a shortlist. list is
      the stack order on screen, rebuilt on every sheet render. */
-  const S = { stacks: [], sha: '', demo: false, name: '', summary: null, state: [], base: [], baseNote: '', undo: [], files: [], previews: new Map(), urls: new Set(), art: new Map(), shared: new Set(), why: new Set(),
+  const S = { stacks: [], heldOut: [], sha: '', demo: false, name: '', summary: null, state: [], base: [], baseNote: '', undo: [], files: [], previews: new Map(), urls: new Set(), art: new Map(), shared: new Set(), why: new Set(),
     cull: null, chrono: [], sug: new Set(), view: 'all', hidePicked: false, page: 0, list: [], gapShown: 0 };
   const V = { i: -1, anchor: 0 }; // stack shown in the larger view, or -1 when it is closed. anchor is its last place in the list
   const PAGE = 60, GAP_STEP = 200; // stacks per page and gap rows shown per step, for a whole shoot
@@ -1026,6 +1049,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     'raw-proxy': ['RAW', 'RAW file, not decoded here. Its JPEG pair shows as a proxy once that JPEG is shown'],
     unsupported: ['UNSUPPORTED', 'Not a JPEG or PNG. HEIC, TIFF and Photos items are not previewed'],
     'name-shared': ['OFFLINE', 'File name shared by several items, kept offline'],
+    'helper-shared': ['AMBIGUOUS', 'This name is also a RAW preview name. The file could belong to either item, so neither shows it'],
     'file-ambiguous': ['AMBIGUOUS', 'More than one chosen file has this name. Clear previews to choose again'],
     offline: ['OFFLINE', 'Attach previews to see this frame'],
     bad: ['REFUSED', 'Chosen file is not a valid JPEG or PNG'],
@@ -1149,18 +1173,18 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     T.sheet++;
     T.decisions++;
     closeViewer(false);
-    resetPreviews(stacks);
-    const counts = new Map();
-    for (const s of stacks) for (const id of C.members(s)) counts.set(C.basename(id), (counts.get(C.basename(id)) || 0) + 1);
+    const heldOut = C.heldOutIds(data);
+    resetPreviews(stacks, heldOut);
+    const match = C.matchPreviews(stacks, [], heldOut);
     Object.assign(S, {
-      stacks, sha, demo, summary: cull ? null : C.readSummary(data), state: C.initialState(stacks, Boolean(cull)), undo: [], baseNote: 'No changes',
+      stacks, heldOut, sha, demo, summary: cull ? null : C.readSummary(data), state: C.initialState(stacks, Boolean(cull)), undo: [], baseNote: 'No changes',
       name: demo ? '' : String(name || '').slice(0, 200), why: new Set(),
-      shared: new Set([...counts].filter(([, n]) => n > 1).map(([n]) => n)),
+      shared: match.shared,
       cull, chrono: cull ? C.chronoOrder(stacks) : [], sug: new Set(cull ? cull.suggested : []),
       view: cull && !cull.suggested.length ? 'all' : 'suggested', hidePicked: false, page: 0, list: [], gapShown: GAP_STEP,
     });
     S.base = S.state.map((st) => ({ ...st }));
-    S.previews = C.matchPreviews(stacks, []).byId;
+    S.previews = match.byId;
     S.art = demo ? new Map(Object.entries(C.demoPlate())) : new Map();
     renderAll();
     announce(cull ? 'Loaded ' + plural(stacks.length, 'stack', 'stacks') + ' from a whole shoot.' + (demo ? ' This is the synthetic demo shoot.' : '')
@@ -1202,12 +1226,12 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   // ---- previews ----------------------------------------------------------
   /* Object URLs live only while their id has exactly one chosen file. They are
      revoked when a match becomes ambiguous, on Clear previews and on a new shortlist. */
-  function resetPreviews(stacks) {
+  function resetPreviews(stacks, heldOut) {
     T.previews++;
     for (const u of S.urls) URL.revokeObjectURL(u);
     S.urls = new Set();
     S.files = [];
-    S.previews = C.matchPreviews(stacks || S.stacks, []).byId;
+    S.previews = C.matchPreviews(stacks || S.stacks, [], heldOut || S.heldOut).byId;
   }
   function clearPreviews() {
     clearError();
@@ -1230,7 +1254,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     S.files = S.files.concat([...list]);
     const files = S.files, made = [];
     const drop = () => { for (const u of made) URL.revokeObjectURL(u); announce(STALE); };
-    const { byId, unusedFiles } = C.matchPreviews(S.stacks, files);
+    const { byId, unusedFiles } = C.matchPreviews(S.stacks, files, S.heldOut);
     /* Before the first await. Names that became ambiguous or now point at
        another file lose their old preview here, so it is never on screen
        while the new files are checked. */

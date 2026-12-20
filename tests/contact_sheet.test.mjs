@@ -519,8 +519,13 @@ test('the whole-shoot demo checks out and has a frame worth rescuing', () => {
   assert.equal(m.stacks[giraffe].time, null);
   // Earlier rejects stay on the sheet with their source as evidence.
   const rejects = plain(m.stacks.filter((s) => s.rating === 'cull').map((s) => [C.basename(s.id), s.source]));
-  assert.deepEqual(rejects, [['IMG_0414.JPG', 'editor'], ['IMG_0735.JPG', 'model']]);
+  assert.deepEqual(rejects, [['IMG_0414.JPG', 'editor'], ['IMG_0735.JPG', 'editor']]);
   assert.ok(m.stacks[5].evidence.includes('editor rated cull'));
+  // The rejected roller is a non-primary. As in cull.py its scene is dropped and the evidence says so.
+  assert.equal(m.stacks[6].scene, null);
+  assert.ok(m.stacks[6].evidence.some((e) => e.startsWith('editor rejected this non-primary frame') && e.endsWith('scene dropped')));
+  // The kept non-primary uses the same note as fdx-selects.
+  assert.ok(m.stacks[0].evidence.includes('editor kept this non-primary frame, its assessment is copied'));
   // The non-primary keep is labelled as copied, as in fdx-selects.
   assert.equal(m.stacks[0].copiedAssessment, true);
   // Every demo JPEG has a tile, so every frame on the demo sheet can be judged by eye.
@@ -769,9 +774,11 @@ test('a RAW shows its exact helper preview, never a near or clashing name', () =
   assert.deepEqual(st('/s/A_1.CR3'), { status: 'matched', index: 0, expect: 'jpeg', rawPreview: 'A_1.CR3.jpg' });
   assert.deepEqual(st('/s/B_1.NEF'), { status: 'matched', index: 1, expect: 'jpeg', rawPreview: 'B_1.NEF.jpg' });
   assert.deepEqual(st('/s/C_1.ARW'), { status: 'file-ambiguous' });
-  assert.deepEqual(st('/s/D_1.CR3'), { status: 'raw' });
-  assert.equal(st('/s/D_1.CR3.jpg').status, 'matched');    // the real record keeps its own file
-  assert.deepEqual(st('/s/E_1.CR3'), { status: 'raw' });
+  // A helper name that is also a record could be either file, so neither shows it.
+  assert.deepEqual(st('/s/D_1.CR3'), { status: 'helper-shared' });
+  assert.deepEqual(st('/s/D_1.CR3.jpg'), { status: 'helper-shared' });
+  assert.deepEqual(st('/s/E_1.CR3'), { status: 'helper-shared' });
+  assert.deepEqual(st('/s/E_1.cr3.JPG'), { status: 'helper-shared' });
   assert.deepEqual(st('/a/F_1.CR3'), { status: 'raw' });
   assert.deepEqual(st('/s/G_1.CR3'), { status: 'raw-proxy', proxy: '/s/G_1.JPG' });
   assert.deepEqual(st('/s/H_1.CR3'), { status: 'raw' });
@@ -788,6 +795,73 @@ test('a RAW shows its exact helper preview, never a near or clashing name', () =
   const again = C.carryPreviews(shown, C.matchPreviews(stacks, twice).byId, twice);
   assert.equal(again.interim.get('/s/A_1.CR3').status, 'file-ambiguous');
   assert.deepEqual(plain(again.release), ['blob:r']);
+});
+
+test('a helper name shared with a record shows on neither card', () => {
+  // The JPEG record must never receive the RAW preview pixels, nor the RAW the JPEG.
+  const stacks = pairs(['/s/A.CR3', null], ['/s/A.CR3.jpg', null], ['/s/B.JPG', null]);
+  const files = [file('A.CR3.jpg'), file('B.JPG')];
+  const { byId, unusedFiles } = C.matchPreviews(stacks, files);
+  assert.deepEqual(plain(byId.get('/s/A.CR3')), { status: 'helper-shared' });
+  assert.deepEqual(plain(byId.get('/s/A.CR3.jpg')), { status: 'helper-shared' });
+  assert.equal(byId.get('/s/B.JPG').status, 'matched');
+  assert.equal(unusedFiles, 0);
+  const t = C.tallyPreviews(byId);
+  assert.equal(t.shared, 2);
+  assert.equal(t.rawPreviews, 0);
+  // A pair whose RAW helper name clashes borrows no proxy either.
+  const pair = pairs(['/s/P.CR3', 'raw_jpeg', ['/s/P.JPG']], ['/t/p.cr3.jpg', null]);
+  assert.deepEqual(plain(C.matchPreviews(pair, [file('P.CR3.jpg')]).byId.get('/s/P.CR3')), { status: 'helper-shared' });
+});
+
+test('names held out of the sheet still make a preview ambiguous', () => {
+  const shortlist = (omitted) => {
+    const d = { photos: [
+      { id: '/s/A.CR3', media_type: 'image', rating: 'keep', rating_source: 'editor', creation_time: null, scene: null, group: null, alternates: [], evidence: [], rank: 1 },
+      { id: '/s/B.CR3.jpg', media_type: 'image', rating: 'keep', rating_source: 'editor', creation_time: null, scene: null, group: null, alternates: [], evidence: [], rank: 2 },
+      { id: '/s/C.JPG', media_type: 'image', rating: 'keep', rating_source: 'editor', creation_time: null, scene: null, group: null, alternates: [], evidence: [], rank: 3 },
+    ], videos: [], summary: {}, omitted };
+    return { d, stacks: C.validateShortlist(d) };
+  };
+  const files = [file('A.CR3.jpg'), file('B.CR3.jpg'), file('C.JPG')];
+  // Without held out ids every file matches.
+  let { d, stacks } = shortlist([]);
+  let byId = C.matchPreviews(stacks, files, C.heldOutIds(d)).byId;
+  assert.deepEqual(['/s/A.CR3', '/s/B.CR3.jpg', '/s/C.JPG'].map((id) => byId.get(id).status), ['matched', 'matched', 'matched']);
+  // v1 omitted ids, in both directions and in another case. Malformed entries are skipped.
+  ({ d, stacks } = shortlist([{ id: '/x/a.cr3.JPG', reason: 'editor_cull' }, { id: '/x/B.CR3', reason: 'group_incomplete' },
+    { id: '/x/C.JPG', reason: 'editor_cull' }, 'junk', { id: 7 }, { reason: 'x' }]));
+  assert.deepEqual(plain(C.heldOutIds(d)), ['/x/a.cr3.JPG', '/x/B.CR3', '/x/C.JPG']);
+  const match = C.matchPreviews(stacks, files, C.heldOutIds(d));
+  byId = match.byId;
+  assert.equal(byId.get('/s/A.CR3').status, 'helper-shared');     // a held out JPEG carries the RAW's helper name
+  assert.equal(byId.get('/s/B.CR3.jpg').status, 'helper-shared'); // a held out RAW could own this file
+  assert.equal(byId.get('/s/C.JPG').status, 'name-shared');       // an ordinary same name
+  assert.ok(match.shared.has('C.JPG'));
+  // Whole shoot gap ids count the same way. #row names are not ids.
+  const m = cullDemo();
+  m.gaps.push({ id: '/other/IMG_0413.JPG', reason: 'non_image' }, { id: '/other/IMG_0520.CR3', reason: 'group_incomplete' });
+  m.input_records += 2;
+  const cull = C.validateCull(m);
+  const held = C.heldOutIds(m);
+  assert.ok(!held.includes('#14'));
+  const demoFiles = [file('IMG_0413.JPG'), file('IMG_0601.JPG'), file('IMG_0520.JPG')];
+  byId = C.matchPreviews(cull.stacks, demoFiles, held).byId;
+  assert.equal(byId.get(D + 'IMG_0413.JPG').status, 'name-shared');
+  assert.equal(byId.get(D + 'IMG_0520.CR3').status, 'raw');      // a shared RAW name lends no proxy
+  // The duplicate gap repeats the sheet id. One distinct id never blocks its own match.
+  assert.ok(held.includes(D + 'IMG_0601.JPG'));
+  assert.equal(byId.get(D + 'IMG_0601.JPG').status, 'matched');
+  assert.equal(C.matchPreviews(cull.stacks, [], [D + 'IMG_0601.JPG', D + 'IMG_0601.JPG']).byId.get(D + 'IMG_0601.JPG').status, 'offline');
+  // The unchanged demo keeps its proxy and its matches with its own gaps.
+  const plainDemo = cullDemo();
+  assert.equal(C.matchPreviews(C.validateCull(plainDemo).stacks, [], C.heldOutIds(plainDemo)).byId.get(D + 'IMG_0520.CR3').status, 'raw-proxy');
+  // Every page call passes the held out ids, on open, reset and attach.
+  const ui = /<script id="fdx-ui">([\s\S]*?)<\/script>/.exec(html)[1];
+  const calls = ui.match(/C\.matchPreviews\([^)]*\)/g);
+  assert.ok(calls.length >= 3);
+  for (const c of calls) assert.match(c, /heldOut/, c);
+  assert.match(ui, /resetPreviews\(stacks, heldOut\)/);
 });
 
 test('a RAW-only shoot still offers Attach previews and names the helper file', () => {

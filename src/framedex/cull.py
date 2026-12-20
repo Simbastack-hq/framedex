@@ -181,13 +181,28 @@ def build(records: list[Any], n_photos: int = DEFAULT_PHOTOS) -> dict[str, Any]:
         pick = kept[0] if kept else primaries[0]
         kind = _kind(pick[1]["group"].get("kind"))
         group = {"kind": kind, "id": gid}
+        # The indexer copies the primary's model rating onto every stub. When
+        # the leader is that primary's model cull, stubs with the same copied
+        # cull stay together as alternates instead of one card per frame.
+        model_cull = ("model", "cull")
+        stub_cull_leader = (
+            _rating(pick[1])[:2] == model_cull
+            and _rating(primaries[0][1])[:2] == model_cull
+        )
         alts: list[str] = []
+        inherited = 0
         for ident, rec in sorted(members):
             if ident == pick[0]:
                 continue
             source, rating, _ = _rating(rec)
-            if rating == "cull":
-                # A reject never rides under a leader. It gets its own stack.
+            copied_cull = (
+                stub_cull_leader
+                and not rec["group"]["primary"]
+                and (source, rating) == model_cull
+            )
+            if rating == "cull" and not copied_cull:
+                # Any other reject gets its own stack, so an editor cull stays
+                # findable and no reject rides under a recommended leader.
                 # A non-primary's assessment and scene came from the primary,
                 # so the scene is dropped and the evidence says so.
                 own = [f"rejected member of {kind} group, shown on its own"]
@@ -198,9 +213,15 @@ def build(records: list[Any], n_photos: int = DEFAULT_PHOTOS) -> dict[str, Any]:
                 stacks.append((ident, rec, group, [], own, scene))
             elif len(alts) < MAX_ALTERNATES:
                 alts.append(ident)
+                inherited += copied_cull
             else:
                 gap(ident, "alternate_over_limit")
         notes = [f"{kind} group: {len(alts)} alternate(s) stacked"]
+        if inherited:
+            notes.append(
+                f"{inherited} alternate(s) carry the model cull copied from the "
+                "group primary, not assessed on their own"
+            )
         if pick is not primaries[0]:
             notes.append(COPIED)
         scene = _text(pick[1].get("_scene"))

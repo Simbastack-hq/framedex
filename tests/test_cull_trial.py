@@ -4,6 +4,7 @@ is docs/cull-trial.md, for its worked example."""
 from __future__ import annotations
 
 import copy
+import decimal
 import io
 import json
 import math
@@ -221,6 +222,55 @@ def test_group_ids_must_be_opaque() -> None:
     fails(r"group\.id must be an opaque ID", ct.prepare, doc)
 
 
+PATH_LIKE = ["C:private", "c:", "file:x", "a:b", "C\\x", "https:x"]
+
+
+@pytest.mark.parametrize("bad", PATH_LIKE)
+@pytest.mark.parametrize("where", ["id", "group.id", "group.kind"])
+def test_path_like_ids_refused_in_records(bad: str, where: str) -> None:
+    doc = trial()
+    rec = doc["records"][0]
+    if where == "id":
+        rec["id"] = bad
+    else:
+        rec["group"][where.split(".")[1]] = bad
+    match = rf"records\[0\]\.{re.escape(where)} must be an opaque ID"
+    msg = fails(match, ct.prepare, doc)
+    assert ":" not in msg and "private" not in msg
+
+
+@pytest.mark.parametrize("bad", PATH_LIKE)
+@pytest.mark.parametrize("arm", ["pool", "suggested", "sharpness"])
+def test_path_like_ids_refused_in_lists(bad: str, arm: str) -> None:
+    d = lists()
+    d[arm][0] = bad
+    msg = fails(rf"lists\.{arm}\[0\] must be an opaque ID", ct.score, d, picks())
+    assert "private" not in msg
+
+
+@pytest.mark.parametrize("bad", PATH_LIKE)
+def test_path_like_ids_refused_in_scenes(bad: str) -> None:
+    p = picks()
+    p["scenes"][bad] = p["scenes"].pop("s1")
+    fails(r"scenes\[2\] name must be an opaque ID", ct.score, lists(), p)
+    p = picks()
+    p["scenes"]["s1"]["frames"][0] = bad
+    fails(r"scenes\[0\]\.frames\[0\] must be an opaque ID", ct.score, lists(), p)
+    p = picks()
+    p["scenes"]["s1"]["picks"][0] = bad
+    fails(r"scenes\[0\]\.picks\[0\] must be an opaque ID", ct.score, lists(), p)
+
+
+def test_cli_drive_relative_id_fails_without_echo(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    doc = trial()
+    doc["records"][0]["id"] = "C:private"
+    code, out, err = run_cli(monkeypatch, capsys, json.dumps(doc), "prepare")
+    assert code == 2 and out == ""
+    assert "private" not in err and "C:" not in err
+
+
 def test_duplicate_record_id() -> None:
     doc = trial()
     doc["records"].append({"id": "f03"})
@@ -241,6 +291,156 @@ def test_scores_must_be_finite_nonnegative_numbers(bad: Any) -> None:
     doc = trial()
     doc["sharpness"]["f03"] = bad
     fails("input.sharpness entry", ct.prepare, doc)
+
+
+def _two_frames(a: str, b: str) -> str:
+    """Trial JSON text with raw score tokens, so no float ever touches them."""
+    return (
+        '{"format": "framedex-cull-trial-input/1", "budget": 1,'
+        ' "records": [{"id": "f01"}, {"id": "f02"}],'
+        f' "sharpness": {{"f01": {a}, "f02": {b}}}}}'
+    )
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ("9007199254740992", "9007199254740993"),  # equal as floats
+        ("2e-400", "3e-400"),  # both underflow to 0.0 as floats
+        ("0.100000000000000000000000000001", "0.100000000000000000000000000002"),
+        ("1", "1.0000000000000000000000001"),
+        ("1.5", "15e-1000"),  # second is tiny, first must win
+    ],
+)
+def test_cli_scores_compare_exactly(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    a: str,
+    b: str,
+) -> None:
+    code, out, _ = run_cli(monkeypatch, capsys, _two_frames(a, b), "prepare")
+    assert code == 0
+    tiny_b = b.endswith("e-1000")
+    assert json.loads(out)["sharpness"] == (["f01"] if tiny_b else ["f02"])
+    # Swapping the scores swaps the winner, so the order is not an ID tie-break.
+    code, out, _ = run_cli(monkeypatch, capsys, _two_frames(b, a), "prepare")
+    assert code == 0
+    assert json.loads(out)["sharpness"] == (["f02"] if tiny_b else ["f01"])
+
+
+def test_big_integer_scores_compare_exactly_in_python() -> None:
+    doc = json.loads(_two_frames("9007199254740992", "9007199254740993"))
+    assert ct.prepare(doc)["sharpness"] == ["f02"]
+
+
+def test_equal_scores_in_different_spellings_tie_by_id(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out, _ = run_cli(monkeypatch, capsys, _two_frames("10.0", "1e1"), "prepare")
+    assert code == 0 and json.loads(out)["sharpness"] == ["f01"]
+    code, out, _ = run_cli(monkeypatch, capsys, _two_frames("0", "-0.0"), "prepare")
+    assert code == 0 and json.loads(out)["sharpness"] == ["f01"]
+
+
+@pytest.mark.parametrize(
+    ("token", "message"),
+    [
+        ("-1e-400", "zero or more"),  # was negative zero through a float
+        ("-0.0000000000000000000000000001", "zero or more"),
+        ("1e400", "too large"),  # range limit kept
+        ("1" * 33, "too large"),  # length limit kept for integers
+        ("0." + "1" * 31, "too large"),  # and for fractions
+    ],
+)
+def test_cli_score_tokens_keep_limits(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    token: str,
+    message: str,
+) -> None:
+    code, out, err = run_cli(monkeypatch, capsys, _two_frames("1", token), "prepare")
+    assert code == 2 and out == "" and message in err
+    assert token not in err
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "1e-9999999999999999999999",  # 0.0 as a float, no exact Decimal
+        "0e9999999999999999999999",
+        f"1e{decimal.MIN_ETINY - 1}",  # just past the exact range
+        f"0e{decimal.MAX_EMAX + 1}",
+    ],
+)
+def test_cli_score_exponent_out_of_range_fails_without_echo(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    token: str,
+) -> None:
+    code, out, err = run_cli(monkeypatch, capsys, _two_frames("1", token), "prepare")
+    assert code == 2 and out == ""
+    assert "exponent is out of range" in err and "Traceback" not in err
+    assert token not in err and token.split("e")[1] not in err
+
+
+@pytest.mark.parametrize(
+    ("token", "winner"),
+    [
+        (f"1e{decimal.MIN_ETINY}", "f02"),  # tiniest exact positive, beats 0
+        (f"1e{decimal.MIN_EMIN}", "f02"),
+        (f"0e{decimal.MAX_EMAX}", "f01"),  # a zero, ties 0 and loses on ID
+    ],
+)
+def test_cli_score_exponent_bounds_accepted(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    token: str,
+    winner: str,
+) -> None:
+    code, out, _ = run_cli(monkeypatch, capsys, _two_frames("0", token), "prepare")
+    assert code == 0
+    assert json.loads(out)["sharpness"] == [winner]
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        (_two_frames("1", "2").replace('"f02": 2', '"f01": 2'), "repeated object key"),
+        ("[" * 70 + "]" * 70, "nested too deeply"),
+        ('{"a": "\\ud800"}', "invalid Unicode"),
+    ],
+)
+def test_cli_strict_loader_limits_still_apply(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    text: str,
+    message: str,
+) -> None:
+    code, out, err = run_cli(monkeypatch, capsys, text, "prepare")
+    assert code == 2 and out == "" and message in err
+
+
+def test_cli_rejects_invalid_utf8(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    raw = _two_frames("1", "2").encode().replace(b"f01", b"f\xff1", 1)
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(raw)))
+    assert ct.main(["prepare"]) == 2
+    out, err = capsys.readouterr()
+    assert out == "" and "not valid UTF-8" in err
+
+
+def test_frozen_lists_file_uses_the_same_strict_loader(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    frozen = tmp_path / "lists.json"
+    frozen.write_text('{"budget": 1, "budget": 2}')
+    code, out, err = run_cli(
+        monkeypatch, capsys, json.dumps(picks()), "score", str(frozen)
+    )
+    assert code == 2 and out == "" and "repeated object key" in err
 
 
 @pytest.mark.parametrize("bad", [0, -2, True, 2.0, "3", None])
@@ -311,6 +511,21 @@ def test_record_cull_would_drop_fails_instead() -> None:
         ct.prepare,
         doc,
     )
+
+
+def test_group_limit_counts_stacked_alternates_not_members() -> None:
+    # One primary + 200 alternates + one member with its own model cull = 202
+    # frames. The reject is shown as its own stack, so nothing drops.
+    records = _big_group(200)
+    records[0]["model_rating"] = "keep"
+    records.append(
+        {"id": "r", "model_rating": "cull", "group": {"id": "g", "primary": False}}
+    )
+    assert len(records) == 202
+    sharp = {r["id"]: 1 for r in records}
+    out = ct.prepare(trial(records=records, sharpness=sharp, budget=1))
+    assert out["suggested"] == ["p"]
+    assert len(out["pool"]) == 202
 
 
 @pytest.mark.parametrize(

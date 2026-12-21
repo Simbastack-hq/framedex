@@ -23,10 +23,13 @@ Usage:
 
 from __future__ import annotations
 
+import io
 import json
+import math
 import re
 import sys
 from collections.abc import Set as AbstractSet
+from decimal import Decimal, DecimalException
 from typing import Any
 
 from framedex import cull, edit_eval
@@ -38,9 +41,10 @@ INPUT_FORMAT = "framedex-cull-trial-input/1"
 LISTS_FORMAT = "framedex-cull-trial-lists/1"
 PICKS_FORMAT = "framedex-cull-trial-picks/1"
 REPORT_FORMAT = "framedex-cull-trial-report/1"
-# Opaque IDs only: no slash, space or dot, so a path or a file name with an
-# extension cannot pass. The grammar cannot prove an ID is anonymous.
-ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_:-]{0,63}")
+# Opaque IDs only: no slash, backslash, colon, space or dot, so a path, a
+# drive-relative name like C:x, a URL or a file name with an extension cannot
+# pass. The grammar cannot prove an ID is anonymous.
+ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 RECORD_FIELDS = {"id", "model_rating", "creation_time", "group"}  # the allowlist
 GROUP_FIELDS = {"id", "primary", "kind"}  # allowlist inside a record's group
 # Fields that carry an editor's decision, an export or a sidecar location. They
@@ -63,7 +67,8 @@ ARMS = ("suggested", "sharpness")  # the two frozen lists, in report order
 
 
 class TrialError(StrictJSONError):
-    """Bad input. Messages name a location or a count, never an input value."""
+    """Bad input. Messages name a field, a location or a count and never echo
+    arbitrary input. Only the expected format and fixed field names appear."""
 
 
 def _obj(
@@ -90,7 +95,7 @@ def _obj(
 
 def _id(value: Any, where: str) -> str:
     if not isinstance(value, str) or not ID_RE.fullmatch(value):
-        raise TrialError(f"{where} must be an opaque ID (letters, digits, _ : -)")
+        raise TrialError(f"{where} must be an opaque ID (letters, digits, _ -)")
     return value
 
 
@@ -138,7 +143,24 @@ def _record(raw: Any, where: str) -> dict[str, Any]:
     return row
 
 
-def _sharpness(raw: Any, pool: set[str]) -> dict[str, float]:
+Score = int | float | Decimal  # kept exact, never rounded through a float
+
+
+def _score_value(value: Any, where: str) -> Score:
+    """A finite score of zero or more, compared exactly as given. JSON
+    integers stay int and fraction tokens stay Decimal (see `_load`)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+        raise TrialError(f"{where} must be a number")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise TrialError(f"{where} must be finite")
+    if isinstance(value, Decimal) and not value.is_finite():
+        raise TrialError(f"{where} must be finite")
+    if value < 0:
+        raise TrialError(f"{where} must be zero or more")
+    return value
+
+
+def _sharpness(raw: Any, pool: set[str]) -> dict[str, Score]:
     if not isinstance(raw, dict):
         raise TrialError("input.sharpness must be an object of ID to score")
     missing, unknown = pool - raw.keys(), raw.keys() - pool
@@ -147,17 +169,7 @@ def _sharpness(raw: Any, pool: set[str]) -> dict[str, float]:
             f"input.sharpness has {len(missing)} record(s) without a score and "
             f"{len(unknown)} ID(s) not in records"
         )
-    scores: dict[str, float] = {}
-    for ident in sorted(raw):
-        where = "input.sharpness entry"
-        try:
-            value = edit_eval._num(raw[ident], where)
-        except edit_eval.EvalError as exc:
-            raise TrialError(str(exc)) from None
-        if value < 0:
-            raise TrialError(f"{where} must be zero or more")
-        scores[ident] = value
-    return scores
+    return {i: _score_value(raw[i], "input.sharpness entry") for i in sorted(raw)}
 
 
 def prepare(doc: Any) -> dict[str, Any]:
@@ -200,7 +212,10 @@ def prepare(doc: Any) -> dict[str, Any]:
             f"only {len(suggested)} frame(s) can be suggested without a model "
             "cull, fewer than input.budget"
         )
-    sharpest = sorted(scores, key=lambda i: (-scores[i], i))[:budget]
+    # Highest first, ties by ID: a stable reverse sort over ID-sorted keys. No
+    # score is negated, since Decimal negation rounds to context precision.
+    by_id = sorted(scores)
+    sharpest = sorted(by_id, key=scores.__getitem__, reverse=True)[:budget]
     return {
         "format": LISTS_FORMAT,
         "budget": budget,
@@ -300,9 +315,27 @@ def score(lists_doc: Any, picks_doc: Any) -> dict[str, Any]:
     return report
 
 
+def _load(stream: Any) -> Any:
+    """Parse one JSON document under every limit of `load_strict_json`, then
+    read the same text again keeping numbers exact: integers as int, fraction
+    and exponent tokens as Decimal. The first pass has already refused what
+    the second could disagree on (bad UTF-8, repeats, NaN, size, depth).
+    A token whose exponent Decimal cannot hold exactly (e.g. `1e-<huge>`,
+    which is a finite 0.0 as a float) is refused, never rounded."""
+    raw = stream.buffer.read() if hasattr(stream, "buffer") else stream.read()
+    load_strict_json(io.BytesIO(raw) if isinstance(raw, bytes) else io.StringIO(raw))
+    text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+    try:
+        return json.loads(text, parse_float=Decimal)
+    except DecimalException:
+        raise StrictJSONError(
+            "input has a number whose exponent is out of range"
+        ) from None
+
+
 def _load_path(path: str) -> Any:
     with open(path, "rb") as fh:
-        return load_strict_json(fh)
+        return _load(fh)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -314,13 +347,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     try:
         if args == ["prepare"]:
-            out = prepare(load_strict_json(sys.stdin))
+            out = prepare(_load(sys.stdin))
         elif len(args) == 2 and args[0] == "score":
             try:
                 lists_doc = _load_path(args[1])
             except OSError:
                 raise TrialError("the lists file cannot be read") from None
-            out = score(lists_doc, load_strict_json(sys.stdin))
+            out = score(lists_doc, _load(sys.stdin))
         else:
             print(usage, file=sys.stderr)
             return 2

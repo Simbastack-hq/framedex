@@ -81,6 +81,7 @@ The README covers the core workflow. Deeper or edge-case topics live in `docs/`:
 - **[Selects](docs/selects.md)** (experimental, unreleased). Turn `fdx-query --json` into an explained shortlist with `fdx-selects`.
 - **[Cull manifest](docs/cull.md)** and **[RAW previews](docs/cull-previews.md)** (experimental, unreleased). Review a whole shoot on the contact sheet.
 - **[Retrieval evaluation](docs/evaluation.md)** (experimental, unreleased). Score a picker against hand labels with `python -m framedex.edit_eval`.
+- **[Blind cull trial](docs/cull-trial.md)** (experimental, unreleased). Compare suggested and sharpest frames against withheld picks with `python -m framedex.cull_trial`.
 
 ## Install
 

@@ -23,11 +23,11 @@ The input is one JSON object.
 - `format` must be `framedex-cull-trial-input/1`.
 - `budget` is how many frames each list shows, a positive integer.
 - `records` is a nonempty list with one object per frame in the pool.
-- `sharpness` maps every record ID to a measured sharpness score, a finite number of zero or more. Higher is sharper. The README describes the Laplacian score the indexer writes.
+- `sharpness` maps every record ID to a measured sharpness score, a finite number of zero or more. Higher is sharper. The README describes the Laplacian score the indexer writes. Scores are compared exactly as written: integers stay whole and decimals are never rounded through a float, so `9007199254740993` beats `9007199254740992`, `3e-400` beats `2e-400` and `-1e-400` counts as negative. A number literal may be at most 32 characters and no larger than the largest float (about `1.8e308`). There is no float floor for small values, so `1e-400` stays a tiny positive score, but the exponent must fit Python's exact `decimal` range: the exponent of the last digit may not be below `decimal.MIN_ETINY` (`-1999999999999999997` on 64-bit builds), and a zero may not carry an exponent above `decimal.MAX_EMAX` (`999999999999999999`). A token outside those bounds, such as `1e-9999999999999999999999`, is refused with exit 2 and an error that does not repeat it, never rounded.
 
 Each record allows only these fields. Anything else is an error.
 
-- `id` (required). An opaque ID of up to 64 ASCII letters, digits, `_`, `:` or `-`, starting with a letter or digit. Slashes, spaces and dots are refused, so a path or a file name with an extension cannot pass. The grammar cannot prove an ID is anonymous. Choosing pseudonyms is up to you.
+- `id` (required). An opaque ID of up to 64 ASCII letters, digits, `_` or `-`, starting with a letter or digit. Slashes, backslashes, colons, spaces and dots are refused, so a path, a drive-relative name such as `C:name`, a URL or a file name with an extension cannot pass. The same rule applies to every ID in this format: group IDs and kinds, the pool and both lists, scene names, scene frames and picks. The grammar cannot prove an ID is anonymous. Choosing pseudonyms is up to you.
 - `model_rating` (optional). `keep`, `review` or `cull`, copied from the sidecar's model `rating`.
 - `creation_time` (optional). The recorded capture time, as `fdx-query` prints it.
 - `group` (optional). `id` and `primary` (true or false) are required, `kind` is optional. Group and kind values are opaque IDs too. Each group needs exactly one primary.
@@ -45,9 +45,9 @@ The output holds the budget, the sorted pool and the two lists.
 - an ID repeats, a score is missing, or a score names an ID that is not a record
 - a group has no primary or more than one
 - the budget is larger than the pool, or the records cannot fill it with suggestions (too many model culls)
-- `framedex.cull` would leave a record out of the sheet, for example more than 201 frames in one group (one primary and 200 alternates fit, a 202nd frame fails)
+- `framedex.cull` would leave a record out of the sheet, for example more than 200 alternates stacked under one group primary. The limit counts stacked alternates, not group members. A member the model rated `cull` while the primary is not a model cull is shown as its own stack and does not count, so a 202-frame group of one primary, 200 alternates and one such reject fits. Without that reject, a 202nd frame fails.
 
-Error messages name a position or a count and never repeat an input value.
+Error messages identify a field, a location or a count. They never echo arbitrary input. The only names they repeat are the expected `format` and the fixed field names of this format, such as the editorial fields above.
 
 ## Step 2: score
 

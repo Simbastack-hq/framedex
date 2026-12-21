@@ -1074,6 +1074,30 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     return Object.assign({}, p, { status: 'undecodable', url: undefined });
   }
 
+  /* The previews after an attach finished. current is the map as it is now,
+     so a preview refused by a display error while files were being checked
+     stays refused. checked holds the results for the ids that were checked,
+     which no display error can reach. Returns a fresh map in current order. */
+  function settlePreviews(current, checked) {
+    const next = new Map();
+    for (const [id, r] of current) next.set(id, checked.has(id) ? checked.get(id) : r);
+    return next;
+  }
+
+  /* The line above the frames for a tally and a count of chosen names that matched nothing. */
+  function previewNote(t, unused) {
+    const parts = [t.shown + ' preview' + (t.shown === 1 ? '' : 's') + ' shown by file name'];
+    if (t.rawPreviews) parts.push(t.rawPreviews + ' of them RAW preview' + (t.rawPreviews === 1 ? '' : 's') + ' from a helper file');
+    if (t.proxies) parts.push(t.proxies + ' RAW file' + (t.proxies === 1 ? '' : 's') + ' shown through a labelled JPEG proxy');
+    if (t.checking) parts.push(t.checking + ' still being checked');
+    if (t.offline) parts.push(t.offline + ' still offline');
+    if (t.shared) parts.push(t.shared + ' with a shared name, kept offline');
+    if (t.ambiguous) parts.push(t.ambiguous + ' with more than one chosen file, kept offline. Clear previews or reopen the shortlist to choose again');
+    if (t.refused) parts.push(t.refused + ' refused');
+    if (unused) parts.push(unused + ' chosen file name' + (unused === 1 ? '' : 's') + ' matched nothing');
+    return parts.join(' · ') + '.';
+  }
+
   /* One pending preview pick. arm records the sheet a preview button was
      pressed on. take hands back true only while that same sheet is open, and
      disarms either way, so a late pick never lands on another sheet. A
@@ -1257,7 +1281,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     FORMAT, VERSION, CULL, CULL_VERSION, LIMITS, VIEWS, parseJson, validateShortlist, validateCull, readSummary, canonical, fingerprint, basename,
     members, initialState, buildDecisions, serializeDecisions, decisionsCeiling, parseDecisions, chronoOrder, viewList, viewCounts, neighbour,
     heldOutIds, matchPreviews, carryPreviews, tallyPreviews, attachHint, emptyNote, classifyDrop, sniff, fitTiles, demoShortlist, demoCull, demoPlate,
-    SELECTION, buildSelection, selectionMismatch, pagePlan, checkFiles, checkQueue, brokenPreview, unsavedWork, holdAfterExport, fileSize,
+    SELECTION, buildSelection, selectionMismatch, pagePlan, checkFiles, checkQueue, brokenPreview, settlePreviews, previewNote, unsavedWork, holdAfterExport, fileSize,
     previewPick, refuseMounted,
   });
 })(globalThis);
@@ -1545,12 +1569,15 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     const { interim, release } = C.carryPreviews(S.previews, byId, files);
     for (const u of release) { URL.revokeObjectURL(u); S.urls.delete(u); }
     S.previews = interim;
+    noteUnused = unusedFiles;
     renderCards();
-    const done = new Map();
+    /* Only the ids being checked are collected. Every other record is read
+       from S.previews at the end, so a display error during the wait stays. */
+    const checked = new Map();
     for (const [id, rec] of interim) {
+      if (rec.status !== 'matched') continue;
       const r = Object.assign({}, rec);
-      done.set(id, r);
-      if (r.status !== 'matched') continue;
+      checked.set(id, r);
       const file = r.file;
       if (file.size > MAX_PREVIEW) { r.status = 'too-big'; continue; }
       let head = null;
@@ -1567,24 +1594,22 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
       r.url = url;
     }
     if (t !== T.previews) return drop();
+    S.previews = C.settlePreviews(S.previews, checked);
     for (const u of made) S.urls.add(u);
-    const live = new Set([...done.values()].map((r) => r.url).filter(Boolean));
+    // An address refused during the wait is in no record now, so it is released here, once.
+    const live = new Set([...S.previews.values()].map((r) => r.url).filter(Boolean));
     for (const u of S.urls) if (!live.has(u)) { URL.revokeObjectURL(u); S.urls.delete(u); }
-    S.previews = done;
-    const tally = C.tallyPreviews(done);
-    const parts = [tally.shown + ' preview' + (tally.shown === 1 ? '' : 's') + ' shown by file name'];
-    if (tally.rawPreviews) parts.push(tally.rawPreviews + ' of them RAW preview' + (tally.rawPreviews === 1 ? '' : 's') + ' from a helper file');
-    if (tally.proxies) parts.push(tally.proxies + ' RAW file' + (tally.proxies === 1 ? '' : 's') + ' shown through a labelled JPEG proxy');
-    if (tally.offline) parts.push(tally.offline + ' still offline');
-    if (tally.shared) parts.push(tally.shared + ' with a shared name, kept offline');
-    if (tally.ambiguous) parts.push(tally.ambiguous + ' with more than one chosen file, kept offline. Clear previews or reopen the shortlist to choose again');
-    if (tally.refused) parts.push(tally.refused + ' refused');
-    if (unusedFiles) parts.push(unusedFiles + ' chosen file name' + (unusedFiles === 1 ? '' : 's') + ' matched nothing');
-    const note = $('#preview-note');
-    note.textContent = parts.join(' · ') + '.';
+    const note = showTally();
     note.hidden = false;
     renderCards();
     announce(note.textContent);
+  }
+  /* Writes the tally of S.previews into the line above the frames. */
+  let noteUnused = 0;
+  function showTally() {
+    const note = $('#preview-note');
+    note.textContent = C.previewNote(C.tallyPreviews(S.previews), noteUnused);
+    return note;
   }
 
   /* Photo sheet only. Checks the files of the cards on this page and of the
@@ -1737,6 +1762,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
         box.classList.remove('is-proxy');
         box.replaceChildren(offlineBox(C.basename(id), 'undecodable', box === own ? big : !box.closest('.alt')));
       });
+      if (!S.sel && !$('#preview-note').hidden) showTally(); // the count drops now, not at the next attach
     };
   }
   /* What can be drawn for id itself. The demo tile or a decoded preview. */

@@ -60,10 +60,15 @@ What these checks cannot do: they cannot prove that `darktable-mcp` and `darktab
 The only setup tested so far:
 
 - The official darktable 5.8.0 Linux x86_64 AppImage, extracted to a folder (not mounted, and the AppImage file itself never run).
-- Two private launchers named `darktable-mcp` and `darktable-cli` in one folder. Each only sets the packaged library and data paths, then execs the unmodified packaged binary with all of its arguments. They add, drop and rewrite nothing else. They are needed because the tool passes no library path in the replaced environment.
+- Two private launchers named `darktable-mcp` and `darktable-cli` in one folder. Each sets only three variables, then directly execs its unmodified packaged binary, passing all arguments as-is, with no added flags and no normalizing:
+  - `APPDIR`: the extracted AppImage folder.
+  - `LD_LIBRARY_PATH`: first a separately extracted Wayland client library folder (that library was missing on the test host), then the extracted `usr/lib` and `usr/lib/x86_64-linux-gnu`.
+  - `XDG_DATA_DIRS`: the extracted `usr/share`, then the system `/usr/share`.
+
+  They are needed because the tool passes no library path in the replaced environment.
 - The first line of `darktable-cli --version` was exactly `darktable 5.8.0`, both when the packaged binary was run directly and when run through its launcher.
 
-Every check above applies to the launchers you name, not to the packaged binaries or libraries they point at: keep those where only you or root can write.
+Every check above applies to the launchers you name, not to the packaged binaries or libraries they point at: keep those, and the extra Wayland library folder, where only you or root can write.
 
 `darktable-mcp` always gets these arguments. `--read-only`, `--core`, `--library :memory:` and `--conf write_sidecar_files=never` are mandatory: the tool refuses to start darktable if any of them is missing, or if a second `--library` or `write_sidecar_files` setting would override them.
 

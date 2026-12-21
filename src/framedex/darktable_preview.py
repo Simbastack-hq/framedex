@@ -271,9 +271,17 @@ def copy_frame(raw: Path, before: os.stat_result, dest: Path) -> None:
         if not _same_file(os.fstat(src), before):
             raise RenderError("the frame changed before it was copied")
         out = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        remaining = before.st_size
         with os.fdopen(out, "wb") as fh:
-            while chunk := os.read(src, 1024 * 1024):
+            # Copy exactly the checked size, never more.
+            while remaining:
+                chunk = os.read(src, min(remaining, 1024 * 1024))
+                if not chunk:
+                    raise RenderError("the frame shrank while it was copied")
                 fh.write(chunk)
+                remaining -= len(chunk)
+        if os.read(src, 1):  # probe only, never written
+            raise RenderError("the frame grew while it was copied")
         if not _same_file(os.fstat(src), before):
             raise RenderError("the frame changed while it was copied")
     finally:
@@ -598,14 +606,14 @@ def _write_outputs(output: Path, pngs: dict[str, bytes]) -> list[Path]:
     """Create the output folder and every file new. On any failure, remove
     what this run created."""
     try:
-        output.mkdir(mode=0o755)
+        output.mkdir(mode=0o700)
     except OSError as e:
         raise RenderError("the output folder could not be created") from e
     written: list[Path] = []
     try:
         for key, data in pngs.items():
             path = output / OUTPUT_NAMES[key]
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)  # fmt: skip
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)  # fmt: skip
             written.append(path)
             with os.fdopen(fd, "wb") as fh:
                 fh.write(data)

@@ -872,3 +872,38 @@ def test_written_files_are_new_regular_files(s: Setup) -> None:
     for path in s.run(plus=True):
         assert stat.S_ISREG(os.lstat(path).st_mode)
         dp.check_png(path.read_bytes())
+
+
+def test_outputs_are_private_under_a_permissive_umask(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    old = os.umask(0)
+    try:
+        (path,) = dp._write_outputs(out, {"neutral": make_png()})
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE(os.lstat(out).st_mode) == 0o700
+    assert stat.S_IMODE(os.lstat(path).st_mode) == 0o600
+
+
+def test_copy_frame_refuses_a_growing_source_without_extra_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = tmp_path / "frame.cr3"
+    raw.write_bytes(RAW_BYTES)
+    before = os.lstat(raw)
+    real_read = os.read
+    grown: list[bool] = []
+
+    def read(fd: int, n: int) -> bytes:
+        data = real_read(fd, n)
+        if not grown:  # grow once, after the first read
+            grown.append(True)
+            with raw.open("ab") as fh:
+                fh.write(b"extra")
+        return data
+
+    monkeypatch.setattr(os, "read", read)
+    dest = tmp_path / "copy.cr3"
+    with pytest.raises(dp.RenderError):
+        dp.copy_frame(raw, before, dest)
+    assert dest.read_bytes() == RAW_BYTES  # nothing past the checked size

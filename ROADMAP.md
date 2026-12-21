@@ -36,8 +36,10 @@ These are the implemented first increment of step 1 below. They are command-line
 | Review that file offline under Suggested, Second look, All and Picked, with JPEG previews you attach yourself | `tools/contact-sheet.html` | [docs/contact-sheet.md](docs/contact-sheet.md) |
 | Make small upright JPEG previews of the RAW files in one folder you choose, into a new folder | `python -m framedex.cull_previews` | [docs/cull-previews.md](docs/cull-previews.md) |
 | Compare suggested frames with the sharpest frames at one budget, scored later against withheld picks | `python -m framedex.cull_trial` | [docs/cull-trial.md](docs/cull-trial.md) |
+| Bind a manifest to one RAW folder by hash, then preview or copy only the RAW frames you picked into a new folder for darktable. Never launches darktable. Import checked once by hand on Linux with darktable 5.8.0, one Nikon and one Sony sample | `python -m framedex.darktable` | [docs/darktable.md](docs/darktable.md) |
+| Render a neutral and an optional +1 EV preview of one collected frame from a disposable copy, with an installed darktable 5.8 you name | `python -m framedex.darktable_preview` | [docs/darktable-preview.md](docs/darktable-preview.md) |
 
-All run locally with no network and no model, add no dependencies and leave existing commands unchanged. The RAW preview step needs the existing `images` extra and `exiftool`. `fdx-selects` and `python -m framedex.cull` rank by metadata only and cannot judge composition. Nothing picks or rejects frames for you, and the ranking can miss good frames. Each becomes released when a tagged version ships it.
+All run locally with no network and no model, add no dependencies and leave existing commands unchanged. The RAW preview step needs the existing `images` extra and `exiftool`. The darktable preview step needs darktable 5.8 already installed. `fdx-selects` and `python -m framedex.cull` rank by metadata only and cannot judge composition. Nothing picks or rejects frames for you, and the ranking can miss good frames. Each becomes released when a tagged version ships it.
 
 ## Experiments
 

@@ -36,6 +36,7 @@ These are the implemented first increment of step 1 below. They are command-line
 | Review that file offline under Suggested, Second look, All and Picked, with JPEG previews you attach yourself | `tools/contact-sheet.html` | [docs/contact-sheet.md](docs/contact-sheet.md) |
 | Make small upright JPEG previews of the RAW files in one folder you choose, into a new folder | `python -m framedex.cull_previews` | [docs/cull-previews.md](docs/cull-previews.md) |
 | Compare suggested frames with the sharpest frames at one budget, scored later against withheld picks | `python -m framedex.cull_trial` | [docs/cull-trial.md](docs/cull-trial.md) |
+| Bind a manifest to one RAW folder by hash, then preview or copy only the RAW frames you picked into a new folder for darktable. No rendering | `python -m framedex.darktable` | [docs/darktable.md](docs/darktable.md) |
 
 All run locally with no network and no model, add no dependencies and leave existing commands unchanged. The RAW preview step needs the existing `images` extra and `exiftool`. `fdx-selects` and `python -m framedex.cull` rank by metadata only and cannot judge composition. Nothing picks or rejects frames for you, and the ranking can miss good frames. Each becomes released when a tagged version ships it.
 

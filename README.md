@@ -80,7 +80,7 @@ The README covers the core workflow. Deeper or edge-case topics live in `docs/`:
 - **[fdx-mcp](docs/mcp.md)**: serve an indexed archive to Claude Desktop, LM Studio, or any MCP host; the tool contract, host setup, what leaves the machine.
 - **[Selects](docs/selects.md)** (experimental, unreleased). Turn `fdx-query --json` into an explained shortlist with `fdx-selects`.
 - **[Cull manifest](docs/cull.md)** and **[RAW previews](docs/cull-previews.md)** (experimental, unreleased). Review a whole shoot on the contact sheet.
-- **[Verified picks for darktable](docs/darktable.md)** (experimental, unreleased). Hash-check the RAW frames you picked and, only when asked, copy them into a new folder with `python -m framedex.darktable`.
+- **[Verified picks for darktable](docs/darktable.md)** (experimental, unreleased). Hash-check the RAW frames you picked and, only when asked, copy them into a new folder with `python -m framedex.darktable`. It never launches darktable. Import was checked once by hand on Linux with darktable 5.8.0 and two public sample files. Optional [darktable previews](docs/darktable-preview.md) of one collected frame are a separate command.
 - **[Retrieval evaluation](docs/evaluation.md)** (experimental, unreleased). Score a picker against hand labels with `python -m framedex.edit_eval`.
 - **[Blind cull trial](docs/cull-trial.md)** (experimental, unreleased). Compare suggested and sharpest frames against withheld picks with `python -m framedex.cull_trial`.
 

@@ -9,8 +9,10 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import unicodedata
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -689,6 +691,178 @@ def test_export_removes_a_copy_whose_bytes_change_midway(
     with pytest.raises(Refused, match=r"does not match its bound hash\. .*removed"):
         darktable.export(result, str(src), str(tmp_path / "dt"), 10**9)
     assert not (tmp_path / "dt").exists()
+
+
+def _folder_bytes(path: Path) -> int:
+    return sum((path / n).lstat().st_size for n in os.listdir(path))
+
+
+def test_preview_total_is_the_exact_export_total_at_the_budget_boundary(
+    bound_shoot: tuple[Path, dict[str, Any]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The preview's "fits" counts the report too, and a later export with
+    another timestamp writes exactly the bytes the preview counted."""
+    src, bound = bound_shoot
+    burst, single = leader(bound, "IMG_0412.CR3"), leader(bound, "IMG_0601.NEF")
+    dec = decide(bound, {burst: burst, single: single})
+    early = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    late = datetime(9999, 12, 31, 23, 59, 59, 999999, tzinfo=timezone.utc)
+    monkeypatch.setattr(darktable, "_utc_now", lambda: early)
+    preview = darktable.plan(bound, dec, raw(dec), str(src))
+    need = preview.total_bytes
+    copies = sum(p.bytes for p in preview.picks) + 2 * len(darktable.PICK_XMP)
+    assert need == copies + len(preview.report_bytes())  # the marker is empty
+    # Between the old copies-only figure and the true total: never "fits".
+    assert "OVER BUDGET" in darktable.format_plan(preview, copies, None)
+    assert "OVER BUDGET" in darktable.format_plan(preview, need - 1, None)
+    assert "fits" in darktable.format_plan(preview, need, None)
+    monkeypatch.setattr(darktable, "_utc_now", lambda: late)
+    picks, out = {burst: burst, single: single}, tmp_path / "dt"
+    assert copies < need
+    for budget in (copies, (copies + need) // 2, need - 1):
+        with pytest.raises(Refused, match="over the budget"):
+            _export(src, bound, out, picks, budget)
+        assert not out.exists()
+    _export(src, bound, out, picks, need)
+    assert _folder_bytes(out) == need
+    assert len((out / darktable.REPORT_NAME).read_bytes()) == len(
+        preview.report_bytes()
+    )
+
+
+def test_report_timestamp_has_one_width() -> None:
+    zone = timezone(timedelta(hours=-11))
+    for when in (
+        datetime(1, 1, 1, tzinfo=timezone.utc),
+        datetime(2026, 12, 21, 10, 0, 0, 1, tzinfo=timezone.utc),
+        datetime(9999, 12, 31, 12, 0, 0, tzinfo=zone),
+    ):
+        stamp = darktable.timestamp(when)
+        assert len(stamp) == 25 and stamp.endswith("+00:00")
+
+
+@pytest.mark.parametrize("mask", [0o000, 0o002, 0o277])
+def test_everything_written_is_private_whatever_the_umask(
+    bound_shoot: tuple[Path, dict[str, Any]], tmp_path: Path, mask: int
+) -> None:
+    src, bound = bound_shoot
+    burst, single = leader(bound, "IMG_0412.CR3"), leader(bound, "IMG_0601.NEF")
+    old = os.umask(mask)
+    try:
+        out = Path(darktable.write_bound(bound, str(tmp_path / "b.json"), str(src)))
+        _export(src, bound, tmp_path / "dt", {burst: burst, single: single})
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE(out.stat().st_mode) == 0o600
+    assert stat.S_IMODE((tmp_path / "dt").stat().st_mode) == 0o700
+    names = os.listdir(tmp_path / "dt")
+    assert len(names) == 5  # two RAWs, two XMPs, the report
+    for n in names:
+        assert stat.S_IMODE((tmp_path / "dt" / n).stat().st_mode) == 0o600
+
+
+def _grow_on_first_read(
+    monkeypatch: pytest.MonkeyPatch, target: Path
+) -> tuple[list[int], list[int]]:
+    """Append to target after its first chunk is read. Returns the bytes read
+    from it and the largest size of any file written meanwhile."""
+    monkeypatch.setattr(darktable, "CHUNK", 64)
+    ino, real_read, real_write = target.stat().st_ino, os.read, os.write
+    read: list[int] = []
+    largest: list[int] = [0]
+
+    def read_and_grow(fd: int, n: int) -> bytes:
+        data = real_read(fd, n)
+        if os.fstat(fd).st_ino == ino:
+            if not read:
+                with open(target, "ab") as fh:
+                    fh.write(b"GROWN" * 10_000)
+            read.append(len(data))
+        return data
+
+    def write(fd: int, data: Any) -> int:
+        n = real_write(fd, data)
+        largest[0] = max(largest[0], os.fstat(fd).st_size)
+        return n
+
+    monkeypatch.setattr(os, "read", read_and_grow)
+    monkeypatch.setattr(os, "write", write)
+    return read, largest
+
+
+def test_hash_stops_at_the_listed_size_when_the_source_grows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, manifest = shoot(tmp_path)
+    size = len(FILES["IMG_0413.CR3"])
+    read, _ = _grow_on_first_read(monkeypatch, src / "IMG_0413.CR3")
+    with pytest.raises(Refused, match=r"IMG_0413\.CR3 changed while it was being read"):
+        darktable.bind(manifest, str(src))
+    assert sum(read) <= size + 1  # the bound size plus a one-byte probe
+
+
+def test_copy_never_writes_past_the_bound_size_when_the_source_grows(
+    bound_shoot: tuple[Path, dict[str, Any]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    src, bound = bound_shoot
+    burst = leader(bound, "IMG_0412.CR3")
+    dec = decide(bound, {burst: burst})
+    result = darktable.plan(bound, dec, raw(dec), str(src), verify_bytes=False)
+    size = len(FILES["IMG_0412.CR3"])
+    read, largest = _grow_on_first_read(monkeypatch, src / "IMG_0412.CR3")
+    with pytest.raises(Refused, match=r"changed while it was being read\. .*removed"):
+        darktable.export(result, str(src), str(tmp_path / "dt"), 10**9)
+    assert sum(read) <= size + 1
+    assert 0 < largest[0] <= size  # the copy stopped at the bound size
+    assert not (tmp_path / "dt").exists()
+
+
+def _dotdot_after_link(tmp_path: Path, src: Path) -> Path:
+    """tmp/a/link points into the card, so tmp/a/link/.. means the card to
+    the kernel but tmp/a to anyone reading the path."""
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a" / "link").symlink_to(src)
+    return tmp_path / "a" / "link" / ".."
+
+
+def test_paths_where_dotdot_follows_a_link_are_refused(
+    bound_shoot: tuple[Path, dict[str, Any]], tmp_path: Path
+) -> None:
+    src, bound = bound_shoot
+    before = tree(tmp_path / "card")
+    tricky = _dotdot_after_link(tmp_path, src)
+    burst = leader(bound, "IMG_0412.CR3")
+    dec = decide(bound, {burst: burst})
+    # The kernel reads tricky/100CANON as the source, the eye reads a/100CANON.
+    (tmp_path / "a" / "100CANON").mkdir()
+    with pytest.raises(Refused, match="ambiguous"):
+        darktable.plan(bound, dec, raw(dec), f"{tricky}/100CANON")
+    with pytest.raises(Refused, match="ambiguous"):
+        darktable.write_bound(bound, f"{tricky}/bound.json", str(src))
+    with pytest.raises(Refused, match="ambiguous"):
+        _export(src, bound, Path(f"{tricky}/dt"), {burst: burst})
+    assert tree(tmp_path / "card") == before
+    assert sorted(os.listdir(tmp_path / "a")) == ["100CANON", "link"]
+    assert not os.listdir(tmp_path / "a" / "100CANON")
+
+
+def test_plain_dotdot_is_accepted_and_bare_dotdot_names_are_refused(
+    bound_shoot: tuple[Path, dict[str, Any]], tmp_path: Path
+) -> None:
+    src, bound = bound_shoot
+    (tmp_path / "x").mkdir()
+    out = darktable.write_bound(bound, f"{tmp_path}/x/../b.json", str(src))
+    assert out == str(tmp_path.resolve() / "b.json")
+    burst = leader(bound, "IMG_0412.CR3")
+    dec = decide(bound, {burst: burst})
+    assert darktable.plan(bound, dec, raw(dec), f"{src}/../100CANON").picks
+    for bad in (f"{tmp_path}/x/..", f"{tmp_path}/x/.", "/"):
+        with pytest.raises(Refused, match="must name a new path"):
+            darktable.write_bound(bound, bad, str(src))
 
 
 # ---------------------------------------------------------------------------

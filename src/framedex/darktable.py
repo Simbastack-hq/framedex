@@ -22,7 +22,9 @@ previews. `--export` copies just those RAW files, each with a new minimal XMP
 
 Guarantees: originals and existing sidecars are only read. Nothing is written
 beside them, no file is ever replaced, a failed or interrupted export removes
-what it created, nothing is rendered and no network or model is used.
+what it created, nothing is rendered and no network or model is used. Every
+file written is 0600 and the export folder 0700, whatever the umask. A path
+where '..' follows a link is refused rather than resolved to another place.
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ import shutil
 import stat
 import sys
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -55,6 +58,9 @@ DECISIONS_FORMAT, DECISIONS_VERSION = "fdx-contact-sheet-decisions", 2
 COLLECTION_FORMAT, COLLECTION_VERSION = "fdx-darktable-collection", 1
 REPORT_NAME = "framedex-collection.json"  # the audit mapping in the new folder
 MARKER_NAME = ".framedex-incomplete"  # present only while an export runs
+MARKER_DATA = b""  # empty, so the export's peak bytes equal its finished bytes
+FILE_MODE = 0o600  # every file written: private, whatever the umask
+DIR_MODE = 0o700  # the export folder: private, whatever the umask
 MAX_MANIFEST_BYTES = 60_000_000  # contact sheet limit on a whole-shoot manifest
 MAX_DECISIONS_BYTES = 52_000_000  # contact sheet limit on a decisions file
 MAX_GAPS = 100_000  # contact sheet limit on gap rows
@@ -371,13 +377,34 @@ def place(ident: str, folders: set[str]) -> tuple[str, str | None]:
     return "in", name
 
 
+def _checked_path(path: str, missing: str, what: str) -> str:
+    """The real path of an existing path. Refused when the path as written and
+    the path the kernel resolves differ, as with '..' after a link, so a run
+    never reads or writes somewhere other than the path a person reads."""
+    if not path or "\x00" in path:
+        raise Refused(f"the {what} path is empty or malformed")
+    try:
+        real = os.path.realpath(path, strict=True)
+    except (OSError, RuntimeError, ValueError) as e:
+        raise Refused(missing) from e
+    try:
+        lexical: str | None = os.path.realpath(os.path.abspath(path), strict=True)
+    except (OSError, RuntimeError, ValueError):
+        lexical = None
+    if lexical != real:
+        raise Refused(
+            f"the {what} path is ambiguous because '..' follows a link. "
+            "Give the path without '..'"
+        )
+    return real
+
+
 def source_folders(source: str) -> tuple[str, set[str]]:
     """The real folder and the spellings an absolute id may use for it: the
     path as given and its real path. Nothing is guessed from volume names."""
-    try:
-        real = os.path.realpath(source, strict=True)
-    except (OSError, RuntimeError) as e:
-        raise Refused("the source folder does not exist or cannot be read") from e
+    real = _checked_path(
+        source, "the source folder does not exist or cannot be read", "source folder"
+    )
     if not os.path.isdir(real):
         raise Refused("the source is not a folder")
     given = os.path.abspath(source)
@@ -460,22 +487,39 @@ def _same(a: os.stat_result, b: os.stat_result) -> bool:
     )
 
 
+def _read_exact(fd: int, size: int, name: str, sink: Callable[[bytes], Any]) -> None:
+    """Pass exactly size bytes of fd to sink. Never reads more than size plus a
+    one-byte probe, and the probe is never passed on, so a growing file is
+    refused before any byte past its bound size is hashed or written."""
+    left = size
+    while left:
+        chunk = os.read(fd, min(CHUNK, left))
+        if not chunk:
+            raise Refused(f"{_display(name)} changed while it was being read")
+        sink(chunk)
+        left -= len(chunk)
+    if os.read(fd, 1):
+        raise Refused(f"{_display(name)} changed while it was being read")
+
+
 def hash_file(dirfd: int, name: str, expect: os.stat_result) -> tuple[int, str]:
-    """(bytes, sha256) of one regular file, refused if it changes meanwhile."""
+    """(bytes, sha256) of one regular file of the listed size, refused if it
+    changes meanwhile."""
     fd, before = _open_regular(dirfd, name, expect)
-    h, total = hashlib.sha256(), 0
+    h = hashlib.sha256()
     try:
-        while chunk := os.read(fd, CHUNK):
-            h.update(chunk)
-            total += len(chunk)
+        size = before.st_size
+        if size != expect.st_size or not 0 < size <= MAX_RAW_BYTES:
+            raise Refused(f"{_display(name)} changed while it was being read")
+        _read_exact(fd, size, name, h.update)
         after = os.fstat(fd)
     except OSError as e:
         raise Refused(f"{_display(name)} could not be read") from e
     finally:
         os.close(fd)
-    if not _same(before, after) or total != before.st_size:
+    if not _same(before, after):
         raise Refused(f"{_display(name)} changed while it was being read")
-    return total, h.hexdigest()
+    return size, h.hexdigest()
 
 
 def _inside(path: str, folder: str) -> bool:
@@ -493,28 +537,45 @@ def _inside(path: str, folder: str) -> bool:
         probe = up
 
 
-def _new_target(path: str, source_real: str, what: str) -> tuple[str, str]:
-    """(parent, name) of a path that must not exist, outside the source."""
-    name = os.path.basename(os.path.normpath(path))
+def _new_target(path: str, source_real: str, what: str) -> tuple[str, int, str]:
+    """(parent, open parent handle, name) of a path that must not exist,
+    outside the source. The caller closes the handle."""
+    if not path or "\x00" in path:
+        raise Refused(f"the {what} must name a new path")
+    head, name = os.path.split(path.rstrip("/") or "/")
     if name in ("", ".", ".."):
         raise Refused(f"the {what} must name a new path")
-    try:
-        parent = os.path.realpath(os.path.dirname(os.path.abspath(path)), strict=True)
-    except (OSError, RuntimeError) as e:
-        raise Refused(f"the parent folder of the {what} must already exist") from e
-    if os.path.lexists(os.path.join(parent, name)):
-        raise Refused(f"the {what} already exists. Choose a new path")
+    parent = _checked_path(
+        head or ".", f"the parent folder of the {what} must already exist", what
+    )
     if _inside(parent, source_real):
         raise Refused(f"the {what} must be outside the source folder")
-    return parent, name
+    fd = _open_dir(parent)
+    try:
+        if not os.path.samestat(os.fstat(fd), os.stat(parent)):
+            raise Refused(
+                f"the parent folder of the {what} changed while it was opened"
+            )
+        try:
+            os.stat(name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return parent, fd, name
+        except OSError as e:
+            raise Refused(f"the {what} cannot be checked") from e
+        raise Refused(f"the {what} already exists. Choose a new path")
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def _write_new(dirfd: int, name: str, data: bytes) -> tuple[int, int]:
-    """Create name exclusively and write data. Returns (dev, inode)."""
+    """Create name exclusively, private to its owner, and write data.
+    Returns (dev, inode)."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(name, flags, 0o644, dir_fd=dirfd)
+    fd = os.open(name, flags, FILE_MODE, dir_fd=dirfd)
     st = os.fstat(fd)
     try:
+        os.fchmod(fd, FILE_MODE)  # the umask can only remove bits; set them exactly
         view = memoryview(data)
         while view:
             view = view[os.write(fd, view) :]
@@ -624,8 +685,7 @@ def write_bound(bound: dict[str, Any], out: str, source: str) -> str:
     data = (json.dumps(bound, indent=2, ensure_ascii=False) + "\n").encode()
     if len(data) > MAX_MANIFEST_BYTES:
         raise Refused("the bound manifest would be too large for the contact sheet")
-    parent, name = _new_target(out, real, "output manifest")
-    dirfd = _open_dir(parent)
+    parent, dirfd, name = _new_target(out, real, "output manifest")
     try:
         _write_new(dirfd, name, data)
         os.fsync(dirfd)
@@ -665,10 +725,54 @@ class Plan:
         default_factory=list
     )  # left in place, not copied
     verified_bytes: bool = False
+    created_at: str = field(default_factory=lambda: timestamp(_utc_now()))
+
+    def report_doc(self) -> dict[str, Any]:
+        """The audit report an export writes, exactly as planned."""
+        return {
+            "format": COLLECTION_FORMAT,
+            "version": COLLECTION_VERSION,
+            "manifest_sha256": self.manifest_sha256,
+            "decisions_sha256": self.decisions_sha256,
+            "created_at": self.created_at,
+            "xmp": {"rating": PICK_RATING, "tag": PICK_TAG},
+            "files": [
+                {
+                    "stack": p.stack,
+                    "id": p.id,
+                    "name": p.name,
+                    "bytes": p.bytes,
+                    "sha256": p.sha256,
+                    "xmp": p.name + ".xmp",
+                }
+                for p in self.picks
+            ],
+            "omitted": self.omitted,
+            "source_sidecars_not_copied": self.source_sidecars,
+        }
+
+    def report_bytes(self) -> bytes:
+        text = json.dumps(self.report_doc(), indent=2, ensure_ascii=False) + "\n"
+        return text.encode()
 
     @property
     def total_bytes(self) -> int:
-        return sum(p.bytes for p in self.picks) + len(PICK_XMP) * len(self.picks)
+        """Every byte an export writes: RAW copies, XMPs, the report and the
+        empty marker. The preview and the export budget use this one number."""
+        if not self.picks:
+            return 0
+        copies = sum(p.bytes for p in self.picks) + len(PICK_XMP) * len(self.picks)
+        return copies + len(self.report_bytes()) + len(MARKER_DATA)
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def timestamp(when: datetime) -> str:
+    """Seconds in UTC, always 25 characters (YYYY-MM-DDTHH:MM:SS+00:00), so a
+    report written later has the byte size a preview counted."""
+    return when.astimezone(timezone.utc).isoformat(timespec="seconds")
 
 
 def check_binding(doc: dict[str, Any], sheet: Sheet) -> dict[str, dict[str, Any]]:
@@ -835,27 +939,26 @@ def _copy_verified(
         if before.st_size != p.bytes:
             raise Refused(f"{_display(p.name)} changed size since it was bound")
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-        dfd = os.open(p.name, flags, 0o644, dir_fd=dst_dir)
+        dfd = os.open(p.name, flags, FILE_MODE, dir_fd=dst_dir)
         dst = os.fstat(dfd)
         created.append((p.name, dst.st_dev, dst.st_ino))
+        h = hashlib.sha256()
+
+        def write(chunk: bytes) -> None:
+            h.update(chunk)
+            view = memoryview(chunk)
+            while view:
+                view = view[os.write(dfd, view) :]
+
         try:
-            h, total = hashlib.sha256(), 0
-            while chunk := os.read(sfd, CHUNK):
-                h.update(chunk)
-                total += len(chunk)
-                view = memoryview(chunk)
-                while view:
-                    view = view[os.write(dfd, view) :]
+            os.fchmod(dfd, FILE_MODE)
+            _read_exact(sfd, p.bytes, p.name, write)  # never writes past p.bytes
             os.fsync(dfd)
             if os.utime in os.supports_fd:
                 os.utime(dfd, ns=(before.st_atime_ns, before.st_mtime_ns))
         finally:
             os.close(dfd)
-        if (
-            not _same(before, os.fstat(sfd))
-            or total != p.bytes
-            or h.hexdigest() != p.sha256
-        ):
+        if not _same(before, os.fstat(sfd)) or h.hexdigest() != p.sha256:
             raise Refused(
                 f"{_display(p.name)} does not match its bound hash. Nothing was kept"
             )
@@ -884,53 +987,35 @@ def export(result: Plan, source: str, out: str, max_bytes: int) -> dict[str, Any
     this run created are removed again."""
     if not result.picks:
         raise Refused("nothing to collect. Pick RAW frames on the contact sheet first")
-    report_doc: dict[str, Any] = {
-        "format": COLLECTION_FORMAT,
-        "version": COLLECTION_VERSION,
-        "manifest_sha256": result.manifest_sha256,
-        "decisions_sha256": result.decisions_sha256,
-        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "xmp": {"rating": PICK_RATING, "tag": PICK_TAG},
-        "files": [
-            {
-                "stack": p.stack,
-                "id": p.id,
-                "name": p.name,
-                "bytes": p.bytes,
-                "sha256": p.sha256,
-                "xmp": p.name + ".xmp",
-            }
-            for p in result.picks
-        ],
-        "omitted": result.omitted,
-        "source_sidecars_not_copied": result.source_sidecars,
-    }
-    report = (json.dumps(report_doc, indent=2, ensure_ascii=False) + "\n").encode()
-    need = result.total_bytes + len(report)
+    report_doc = result.report_doc()
+    report = result.report_bytes()
+    need = result.total_bytes  # the same number the preview printed
     if need > max_bytes:
         raise Refused(
             f"the selection needs {need:,} bytes, over the budget of {max_bytes:,}"
         )
     real, _ = source_folders(source)
-    parent, name = _new_target(out, real, "export folder")
-    if shutil.disk_usage(parent).free < need + FREE_RESERVE_BYTES:
-        raise Refused("not enough free space for the export and the safety reserve")
-    parent_fd = _open_dir(parent)
+    parent, parent_fd, name = _new_target(out, real, "export folder")
     try:
-        os.mkdir(name, 0o755, dir_fd=parent_fd)
-    except OSError as e:
+        if shutil.disk_usage(parent).free < need + FREE_RESERVE_BYTES:
+            raise Refused("not enough free space for the export and the safety reserve")
+        os.mkdir(name, DIR_MODE, dir_fd=parent_fd)
+    except BaseException as e:
         os.close(parent_fd)
-        raise Refused("the export folder could not be created as a new folder") from e
+        if isinstance(e, OSError):
+            raise Refused(
+                "the export folder could not be created as a new folder"
+            ) from e
+        raise
     created: list[tuple[str, int, int]] = []
     src_dir = dst_dir = -1
     try:
         nofollow = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
         dst_dir = os.open(name, nofollow, dir_fd=parent_fd)
+        os.fchmod(dst_dir, DIR_MODE)  # exactly 0700, whatever the umask
         if os.listdir(dst_dir):
             raise Refused("the export folder was not empty when it was opened")
-        created.append(
-            (MARKER_NAME, *_write_new(dst_dir, MARKER_NAME, b"export running\n"))
-        )
+        created.append((MARKER_NAME, *_write_new(dst_dir, MARKER_NAME, MARKER_DATA)))
         src_dir = _open_dir(real)
         for p in result.picks:
             _copy_verified(src_dir, dst_dir, p, created)
@@ -999,7 +1084,7 @@ def format_plan(p: Plan, max_bytes: int, out: str | None) -> str:
     check = "hashes checked again" if p.verified_bytes else "names and sizes checked"
     lines = [
         f"picked stacks: {p.picked} ({p.swapped} with a swapped frame)",
-        f"RAW files to collect: {len(p.picks)}, {p.total_bytes:,} bytes with XMPs, {check}",
+        f"RAW files to collect: {len(p.picks)}, {p.total_bytes:,} bytes with XMPs and report, {check}",
         f"budget: {max_bytes:,} bytes, {'fits' if p.total_bytes <= max_bytes else 'OVER BUDGET'}",
         f"flagged for a second look but not picked, never collected: {p.flagged_not_picked}",
     ]

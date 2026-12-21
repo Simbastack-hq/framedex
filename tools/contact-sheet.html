@@ -258,6 +258,9 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     <div class="menu">
       <button type="button" id="menu-button" aria-haspopup="true" aria-expanded="false" aria-controls="menu-panel"><span data-icon="menu"></span>Menu</button>
       <div class="menu-panel" id="menu-panel" hidden>
+        <p class="menu-label">Photos</p>
+        <button type="button" id="open-photos">Review photos…</button>
+        <hr>
         <p class="menu-label">Shortlist</p>
         <button type="button" id="open-shortlist">Open shortlist or manifest…</button>
         <button type="button" id="load-demo">Show the demo shoot</button>
@@ -280,6 +283,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   <input type="file" id="shortlist-input" accept=".json,application/json" hidden>
   <input type="file" id="decisions-input" accept=".json,application/json" hidden>
   <input type="file" id="preview-input" accept=".jpg,.jpeg,.png,image/jpeg,image/png" multiple hidden>
+  <input type="file" id="photos-input" accept=".jpg,.jpeg,.png,image/jpeg,image/png" multiple hidden>
 </header>
 <main>
   <div class="error" id="error" role="alert" hidden></div>
@@ -290,13 +294,16 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
       <p id="intro-empty" hidden>Open the shortlist JSON written by <code>fdx-selects</code>, or a whole-shoot manifest from <code>python -m framedex.cull</code>. Each stack appears as one frame with its alternates beside it.</p>
     </div>
     <div class="intro-open">
-      <button type="button" class="primary" id="welcome-open">Open your shortlist or manifest…</button>
+      <button type="button" class="primary" id="welcome-photos">Review photos…</button>
+      <p class="privacy">Choose JPEG or PNG files. Nothing is uploaded, ranked or changed.</p>
+      <button type="button" id="welcome-open">Open your shortlist or manifest…</button>
       <p class="privacy">Works offline. Your files stay here.</p>
     </div>
   </section>
   <div id="sheet" hidden>
     <p class="notice" id="attach-hint" hidden><span>Frames stay offline until you attach previews. Choose the JPEG or PNG files of this shoot. They are matched by file name and never leave this page.</span><button type="button" id="attach-inline">Attach previews…</button></p>
     <p class="notice" id="preview-note" hidden></p>
+    <p class="notice" id="selection-note" hidden>Only the files you chose, in name order. This page cannot see the folder. Nothing is ranked.</p>
     <div class="switch" id="switch" hidden>
       <div class="views" role="group" aria-label="Views of this shoot" id="views">
         <button type="button" data-view="suggested" title="The first pass, in suggestion order (V cycles views)">Suggested <span class="n" id="n-suggested"></span></button>
@@ -374,8 +381,9 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
         <li>Attach previews picks JPEG or PNG files you choose. A file shows only when its name matches exactly one item, case included, counting items left out of the sheet, you have chosen exactly one file with that name and the browser can draw it. The match is by name only and does not prove it is the same frame. Video, HEIC, TIFF, Photos items, missing and ambiguous files stay offline. Choosing a second file with a name already chosen makes that name ambiguous at once, even if it is the same file. Clear previews or reopen the shortlist to choose again.</li>
         <li>A RAW file is never decoded. In a RAW + JPEG pair with the same name, the RAW shows its JPEG with an amber JPEG proxy label once that JPEG is shown. The RAW stays the chosen frame with its own rating and decision. Bursts and near names never lend a proxy.</li>
         <li>The page works on a snapshot. It reads the shortlist once. A preview stops showing if its file moves or changes after you attach it. Attach it again after Clear previews. Drop a shortlist on its own, not together with previews.</li>
+        <li>Review photos opens the JPEG and PNG files you choose as a photo sheet, one photo per stack in name order, nothing picked and nothing ranked. The page cannot see their folder. Every other chosen file, and every copy of a name that repeats in another case or Unicode form, is listed as left out with its reason. Only the photos on the current page and in the larger view are read and decoded. Their decisions reopen only after you choose exactly the same files again, matched by name, size and date. Equal details cannot prove the files hold the same pictures.</li>
         <li>Only Chromium has been checked. Firefox and Safari are untested.</li>
-        <li>Export decisions starts a download of your choices as a separate JSON file. The page cannot tell whether it was saved. Keep the downloaded file. Open decisions restores it only against the identical shortlist.</li>
+        <li>Export decisions starts a download of your choices as a separate JSON file. The page cannot tell whether it was saved. Keep the downloaded file. Open decisions restores it only against the identical shortlist. Once a sheet with changes is exported, opening another sheet or other decisions still asks first, until you confirm a replacement. Closing or reloading the tab asks the browser to warn, but the browser shows its own message and may skip it, for example when you never clicked or typed on the page. The demo never asks.</li>
       </ul>
     </section>
     <p class="colophon">framedex contact sheet, an experimental prototype. The demo shoot is synthetic.</p>
@@ -400,7 +408,9 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   const SECTIONS = [['photos', 'image'], ['videos', 'video']];
   const COPIED = 'editor kept this non-primary frame, its assessment is copied';
   const COPIED_CULL = 'editor kept this non-primary frame'; // older fdx-cull wording of the same note, still read
-  const PREVIEWABLE = { jpg: 'jpeg', jpeg: 'jpeg', png: 'png' };
+  const PREVIEWABLE = Object.freeze(Object.assign(Object.create(null), { jpg: 'jpeg', jpeg: 'jpeg', png: 'png' }));
+  // The picture type an extension promises, own keys only, so a name like x.constructor is never a picture.
+  const previewType = (ext) => (Object.prototype.hasOwnProperty.call(PREVIEWABLE, ext) ? PREVIEWABLE[ext] : null);
   // Camera RAW extensions. Only these count as RAW. HEIC, TIFF, Photos library ids and the rest are unsupported.
   const RAW_EXT = new Set(['3fr', 'arw', 'cr2', 'cr3', 'crw', 'dcr', 'dng', 'erf', 'fff', 'iiq', 'k25', 'kdc', 'mef', 'mos', 'mrw',
     'nef', 'nrw', 'orf', 'pef', 'raf', 'raw', 'rw2', 'rwl', 'sr2', 'srf', 'srw', 'x3f']);
@@ -700,7 +710,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     const all = members(stack);
     if (all.length !== 2 || !RAW_EXT.has(extension(basename(id)))) return null;
     const other = all[0] === id ? all[1] : all[0];
-    if (PREVIEWABLE[extension(basename(other))] !== 'jpeg') return null;
+    if (previewType(extension(basename(other))) !== 'jpeg') return null;
     const stem = (x) => x.slice(0, x.length - basename(x).length) + basename(x).replace(/\.[A-Za-z0-9]+$/, '');
     if (stem(id) !== stem(other)) return null;
     if (nameCount.get(basename(id)) !== 1 || nameCount.get(basename(other)) !== 1) return null;
@@ -749,7 +759,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     for (const s of stacks) {
       for (const id of members(s)) {
         const name = basename(id);
-        const expect = PREVIEWABLE[extension(name)];
+        const expect = previewType(extension(name));
         const list = byFileName.get(name) || [];
         let r;
         if (s.mediaType === 'video') r = { status: 'video' };
@@ -869,6 +879,235 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
     if (b.length >= 8 && png.every((x, i) => b[i] === x)) return 'png';
     return null;
+  }
+
+  // ---- photo sheet: files chosen in the browser, no manifest ----
+  const SELECTION = 'file-selection'; // summary.source of a photo sheet manifest
+  const grouped = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  /* Names that may be one file on another disk: same letters in any case or
+     Unicode form. Deliberately broad, so a doubtful pair is never split.
+     NFKC, then lower, upper and lower again. The first lower turns ẞ into ß
+     and the upper turns ß into SS, so ß, ẞ, ss and SS all fold together. */
+  const fold = (n) => n.normalize('NFKC').toLowerCase().normalize('NFKC').toUpperCase().normalize('NFKC').toLowerCase().normalize('NFKC');
+
+  /* A photo sheet from files the editor chose. files is [{name, size,
+     lastModified}] and is only read. Each JPEG or PNG whose name is its own
+     becomes one unrated stack, in code unit order of its name. Every other
+     chosen file becomes a left-out row with a reason, so nothing chosen is
+     dropped without a word. Names that differ only by case or Unicode form
+     are all left out, every copy, so no copy is chosen for the editor. The
+     result is an ordinary fdx-cull v1 manifest with no suggestions. Its
+     summary lists the name, size and date of every chosen file, left-out ones
+     included, so its fingerprint changes when any chosen file differs. Equal
+     details still cannot prove equal contents. onSheet and leftOut[].index
+     point back into files. Errors never repeat a name. */
+  function buildSelection(files) {
+    if (!Array.isArray(files) || !files.length) fail('None of the chosen files is a JPEG or PNG.');
+    if (files.length > LIMITS.gaps) fail('Choose at most 100,000 files at a time.');
+    const rows = files.map((f, k) => {
+      if (!isObj(f) || typeof f.name !== 'string' || !Number.isSafeInteger(f.size) || f.size < 0) fail('A chosen file could not be read.');
+      return { k, name: f.name, size: f.size, date: Number.isFinite(f.lastModified) ? f.lastModified : null };
+    });
+    // A total order on name, size and date, so the choosing order never changes the fingerprint.
+    rows.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.size - b.size
+      || (a.date === null ? -1 : 0) - (b.date === null ? -1 : 0) || (a.date || 0) - (b.date || 0)));
+    const idOk = (n) => n.trim() !== '' && n.length <= LIMITS.id;
+    const usable = (n) => idOk(n) && !/[\\/]/.test(n);
+    const copies = new Map();
+    for (const r of rows) if (usable(r.name)) copies.set(fold(r.name), (copies.get(fold(r.name)) || 0) + 1);
+    const photos = [], onSheet = [], leftOut = [];
+    let pictures = 0;
+    rows.forEach((r, n) => {
+      const ext = extension(r.name);
+      if (previewType(ext)) pictures++;
+      const reason = !usable(r.name) ? 'name_not_usable' : copies.get(fold(r.name)) > 1 ? 'name_repeated'
+        : RAW_EXT.has(ext) ? 'raw_not_decoded' : !previewType(ext) ? 'not_jpeg_or_png' : null;
+      // A name that cannot be an id is named by its place in name order, as rows without an id are.
+      if (reason) return leftOut.push({ id: idOk(r.name) ? r.name : '#' + (n + 1), reason, index: r.k });
+      onSheet.push(r.k);
+      photos.push({ id: r.name, media_type: 'image', rating: null, rating_source: 'none', creation_time: null, scene: null,
+        group: null, alternates: [], evidence: ['chosen from disk', r.size + ' bytes'], rank: photos.length + 1 });
+    });
+    if (photos.length > LIMITS.stacks) fail('Choose at most 12,000 photos at a time.');
+    if (!photos.length) {
+      fail(pictures ? 'No chosen JPEG or PNG has a name of its own. Names that differ only by case or Unicode form are left out.'
+        : 'None of the chosen files is a JPEG or PNG.');
+    }
+    const manifest = {
+      format: CULL, version: 1, input_records: rows.length, suggested: [],
+      gaps: leftOut.map((g) => ({ id: g.id, reason: g.reason })),
+      sheet: { photos, videos: [], omitted: [], summary: { source: SELECTION, files: rows.map((r) => [r.name, r.size, r.date]) } },
+    };
+    return { manifest, onSheet, leftOut };
+  }
+
+  /* Why decisions do not open on this photo sheet, in counts only, or null
+     when the file is not whole-shoot decisions with another fingerprint, so
+     parseDecisions gives its own reason. Nothing is narrowed or applied. */
+  function selectionMismatch(doc, stacks, sha) {
+    if (!isObj(doc) || doc.format !== FORMAT || doc.version !== CULL_VERSION || typeof doc.manifest_sha256 !== 'string'
+      || doc.manifest_sha256 === sha || !Array.isArray(doc.decisions)) return null;
+    const here = new Set(stacks.map((s) => s.id));
+    const named = new Set(doc.decisions.filter((d) => isObj(d) && typeof d.id === 'string').map((d) => d.id));
+    let missing = 0, extra = 0;
+    for (const id of named) if (!here.has(id)) missing++;
+    for (const id of here) if (!named.has(id)) extra++;
+    const tail = ' Choose exactly the files you chose before, then open the decisions again. Nothing was applied.';
+    if (missing) return grouped(missing) + ' of the ' + grouped(named.size) + ' photos these decisions name ' + (missing === 1 ? 'is' : 'are') + ' not among the chosen files.' + tail;
+    if (extra) return 'The chosen files hold ' + grouped(extra) + ' photo' + (extra === 1 ? '' : 's') + ' these decisions do not name.' + tail;
+    return 'The photo names match, but a file size or date differs, or the files left out are not the same.' + tail;
+  }
+
+  /* Which photo sheet files to check and which addresses to let go. wanted
+     holds the ids on the page and in the larger view. A shown id that left is
+     released and goes back to unchecked. A refusal stays, so a bad file is
+     not read again. Returns fresh records and never changes previews. */
+  function pagePlan(previews, wanted) {
+    const next = new Map(), release = [], check = [];
+    for (const [id, r] of previews) {
+      const gone = r.status === 'shown' && !wanted.has(id);
+      if (gone && r.url) release.push(r.url);
+      const rec = gone ? { status: 'matched' } : r;
+      next.set(id, rec);
+      if (wanted.has(id) && rec.status === 'matched') check.push(id);
+    }
+    return { next, release, check };
+  }
+
+  /* Reads, sniffs and decodes one photo sheet file. The browser parts come in
+     through io so this runs in tests. head(file) gives the first bytes,
+     url(file) makes an address, decodes(url) says whether it draws and
+     revoke(url) releases it. live() is asked after every await. A stale check
+     returns null and releases any address it made. Only a decoded file comes
+     back as shown. An unexpected throw is a refusal, never a frame stuck on "…". */
+  async function checkOne(job, io) {
+    let url = null;
+    try {
+      const expect = previewType(extension(basename(job.id)));
+      if (!expect) return { status: 'bad' };
+      if (!(job.file.size <= io.maxBytes)) return { status: 'too-big' };
+      let head = null;
+      try { head = await io.head(job.file); } catch (e) { head = null; }
+      if (!io.live()) return null;
+      if (!head) return { status: 'unreadable' };
+      if (sniff(head) !== expect) return { status: 'bad' };
+      url = io.url(job.file);
+      let ok = false;
+      try { ok = await io.decodes(url); } catch (e) { ok = false; }
+      if (ok && io.live()) return { status: 'shown', url };
+    } catch (e) { /* refused below */ }
+    if (url !== null) io.revoke(url);
+    return io.live() ? { status: url === null ? 'unreadable' : 'undecodable' } : null;
+  }
+
+  /* One queue for every photo sheet check, so at most limit files are read or
+     decoded at once even across page turns. A check keeps its place until its
+     read and decode settle, stale or not, because the browser cannot cancel a
+     decode. run(jobs, io) adds jobs [{id, file}]. Waiting jobs whose io is no
+     longer live are dropped without a read. A result is reported only while
+     its io is live, otherwise its address is released. The promise settles
+     once every job of this run finished or was dropped. */
+  function checkQueue(limit) {
+    const max = Math.max(1, limit | 0);
+    let active = 0, waiting = [];
+    const finish = (item, r) => {
+      try {
+        if (r && item.io.live()) item.io.report(item.job.id, r);
+        else if (r && r.url) item.io.revoke(r.url);
+      } catch (e) { /* a failed report leaves the frame to the next check */ }
+    };
+    const pump = () => {
+      while (active < max && waiting.length) {
+        const item = waiting.shift();
+        if (!item.io.live()) { item.done(); continue; }
+        active++;
+        checkOne(item.job, item.io).then((r) => finish(item, r), () => {}).then(() => { active--; item.done(); pump(); });
+      }
+    };
+    return {
+      run(jobs, io) {
+        const stale = waiting.filter((item) => !item.io.live());
+        waiting = waiting.filter((item) => item.io.live());
+        for (const item of stale) item.done();
+        return new Promise((resolve) => {
+          let left = jobs.length;
+          if (!left) return resolve();
+          const done = () => { if (--left === 0) resolve(); };
+          for (const job of jobs) waiting.push({ job, io, done });
+          pump();
+        });
+      },
+      active: () => active,
+      waiting: () => waiting.length,
+    };
+  }
+  /* Checks jobs with a queue of their own, at most io.limit at once. */
+  const checkFiles = (jobs, io) => checkQueue(io.limit).run(jobs, io);
+
+  /* What replacing the open sheet would lose, or null. changed counts edits
+     since the sheet opened or was last exported. held says a sheet's edits
+     left only as a download, which the page cannot see arrive, so a
+     cancelled save would lose them. held stays until a person confirms a
+     replacement. Edits to the built-in demo are not work to protect. */
+  function unsavedWork(changed, demo, held) {
+    if (demo) return null;
+    if (changed > 0) return 'changes';
+    return held ? 'download' : null;
+  }
+  /* held once an export has started a download. Any sheet but the demo,
+     shortlist, manifest or photo sheet alike, is held when it had changes.
+     A hold already set stays, because a later download can be cancelled too
+     and the earlier one may never have arrived. Only a confirmed replacement
+     clears it. */
+  function holdAfterExport(held, changed, demo) {
+    if (demo) return false;
+    return held === true || changed > 0;
+  }
+
+  /* What a late image error may change. url is the address the failing image
+     was drawn from. Only the record that still shows that very address turns
+     refused, so an old image never evicts a newer file with the same name.
+     Returns the replacement record, or null when the error is stale. */
+  function brokenPreview(previews, id, url) {
+    const p = previews.get(id);
+    if (!p || p.status !== 'shown' || !p.url || p.url !== url) return null;
+    return Object.assign({}, p, { status: 'undecodable', url: undefined });
+  }
+
+  /* One pending preview pick. arm records the sheet a preview button was
+     pressed on. take hands back true only while that same sheet is open, and
+     disarms either way, so a late pick never lands on another sheet. A
+     cancelled pick takes nothing and the next press arms again. */
+  function previewPick() {
+    let armed = null;
+    return {
+      arm: (sheet) => { armed = sheet; },
+      disarm: () => { armed = null; },
+      take: (sheet) => { const ok = armed !== null && armed === sheet; armed = null; return ok; },
+    };
+  }
+
+  /* After a display error on url, every mounted image still drawn from that
+     very address is refused, on the card and in the larger view alike. Images
+     already showing a newer address are left alone. draw(box) refills one
+     frame once. Returns how many frames changed. */
+  function refuseMounted(images, url, draw) {
+    const boxes = new Set();
+    for (const im of images) {
+      if (!url || im.getAttribute('src') !== url) continue;
+      const box = im.closest('.frame');
+      if (box) boxes.add(box);
+    }
+    for (const box of boxes) draw(box);
+    return boxes.size;
+  }
+
+  /* File size for a card, in decimal units. */
+  function fileSize(n) {
+    if (!(n >= 0)) return 'Size unknown';
+    if (n < 1000) return n + (n === 1 ? ' byte' : ' bytes');
+    if (n < 999500) return Math.round(n / 1e3) + ' KB';
+    return (n / 1e6).toFixed(1) + ' MB';
   }
 
   /* Largest equal 3:2 tiles for count frames in a width by height box, for the
@@ -1018,6 +1257,8 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     FORMAT, VERSION, CULL, CULL_VERSION, LIMITS, VIEWS, parseJson, validateShortlist, validateCull, readSummary, canonical, fingerprint, basename,
     members, initialState, buildDecisions, serializeDecisions, decisionsCeiling, parseDecisions, chronoOrder, viewList, viewCounts, neighbour,
     heldOutIds, matchPreviews, carryPreviews, tallyPreviews, attachHint, emptyNote, classifyDrop, sniff, fitTiles, demoShortlist, demoCull, demoPlate,
+    SELECTION, buildSelection, selectionMismatch, pagePlan, checkFiles, checkQueue, brokenPreview, unsavedWork, holdAfterExport, fileSize,
+    previewPick, refuseMounted,
   });
 })(globalThis);
 </script>
@@ -1037,12 +1278,16 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   /* cull holds the checked fdx-cull manifest, or null for a shortlist. list is
      the stack order on screen, rebuilt on every sheet render. */
   const S = { stacks: [], heldOut: [], sha: '', demo: false, name: '', summary: null, state: [], base: [], baseNote: '', undo: [], files: [], previews: new Map(), urls: new Set(), art: new Map(), shared: new Set(), why: new Set(),
-    cull: null, chrono: [], sug: new Set(), view: 'all', hidePicked: false, page: 0, list: [], gapShown: 0 };
+    cull: null, chrono: [], sug: new Set(), view: 'all', hidePicked: false, page: 0, list: [], gapShown: 0,
+    sel: null, held: false }; // sel is set on a photo sheet only: {files: id to File, index: id to stack, key: ids last checked}. held: see C.unsavedWork
+  const PAGE_CHECKS = 4; // photo sheet files read and decoded at once
+  const CHECKS = C.checkQueue(PAGE_CHECKS); // one queue for every page turn and sheet, so the bound holds across them
   const V = { i: -1, anchor: 0 }; // stack shown in the larger view, or -1 when it is closed. anchor is its last place in the list
   const PAGE = 60, GAP_STEP = 200; // stacks per page and gap rows shown per step, for a whole shoot
   /* Generation counters. Each async step remembers the value it started with
      and drops its result when a newer request or another shortlist replaced it. */
   const T = { open: 0, sheet: 0, decisions: 0, previews: 0 };
+  const PICK = C.previewPick(); // the sheet the preview picker was opened for
   const OFFLINE = {
     video: ['VIDEO', 'Video clip, not previewed here'],
     raw: ['RAW', 'RAW file, not decoded here'],
@@ -1059,7 +1304,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     matched: ['…', 'Checking file'],
     'no-plate': ['DEMO', 'The synthetic demo print is not embedded in this copy'],
   };
-  const KIND = { burst: 'Burst', raw_jpeg: 'RAW + JPEG' };
+  const KIND = Object.assign(Object.create(null), { burst: 'Burst', raw_jpeg: 'RAW + JPEG' }); // own keys only, a group kind comes from the file
   /* Original line icons on a 16 unit grid. Each entry is a list of shapes. */
   const ICONS = {
     undo: [['path', { d: 'M5.5 3.5l-3 3 3 3' }], ['path', { d: 'M2.5 6.5h6.75a3.75 3.75 0 0 1 0 7.5H6.5' }]],
@@ -1115,10 +1360,17 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   const VIEW_NAME = { suggested: 'Suggested', second: 'Second look', all: 'All', picked: 'Picked' };
   const plural = (n, one, many) => n.toLocaleString('en') + ' ' + (n === 1 ? one : many);
   const changedCount = () => S.state.filter((st, i) => !same(st, S.base[i])).length;
-  const isDirty = () => Boolean(S.sha) && changedCount() > 0;
-  /* Changes to the built-in demo are not work to protect. Only changes to an
-     opened shortlist ask before they are discarded. */
-  const mustAsk = () => isDirty() && !S.demo;
+  /* Changes to the built-in demo are not work to protect. Changes to an opened
+     sheet ask before they are discarded. So does any opened sheet whose changes
+     left only as a download, until a person confirms a replacement. */
+  const unsaved = () => (S.sha ? C.unsavedWork(changedCount(), S.demo, S.held) : null);
+  const mustAsk = () => unsaved() !== null;
+  const lossText = () => (unsaved() === 'download'
+    ? 'Your changes were only offered as a download and this page cannot tell whether the file was saved.'
+    : 'Your changes are not exported.' + (S.held ? ' Earlier changes were only offered as a download and this page cannot tell whether the file was saved.' : ''));
+  /* A pick outside the suggestions. A photo sheet suggests nothing, so it never says Rescued. */
+  const isRescued = (i) => Boolean(S.cull) && !S.sel && S.state[i].picked && !S.sug.has(i);
+  const sizeText = (s) => C.fileSize(S.sel.files.get(s.id).size);
 
   /* Errors from the browser are replaced by a plain message so nothing odd
      reaches the page. Our own validation errors keep their text. */
@@ -1152,7 +1404,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
      result is ready to apply, so edits made while it loaded are never lost
      without a question. A newer open supersedes this one. */
   const isCull = (data) => Boolean(data) && typeof data === 'object' && data.format === C.CULL;
-  async function openSheet(read, demo, name, quiet) {
+  async function openSheet(read, demo, name, quiet, sel) {
     clearError();
     const t = ++T.open;
     let data, stacks, sha, cull = null;
@@ -1164,14 +1416,15 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     } catch (e) {
       if (t === T.open) {
         if (!S.sha) renderAll(); // the page starts on the demo. Fall back to the plain open state if it cannot load
-        showError((demo ? 'Demo failed. ' : isCull(data) ? 'Manifest refused. ' : 'Shortlist refused. ') + e.message);
+        showError((demo ? 'Demo failed. ' : sel ? 'Photos refused. ' : isCull(data) ? 'Manifest refused. ' : 'Shortlist refused. ') + e.message);
       }
       return;
     }
     if (t !== T.open) return;
-    if (mustAsk() && !confirm('Your changes are not exported. Discard them and open ' + (demo ? 'the demo?' : cull ? 'this manifest?' : 'this shortlist?'))) return;
+    if (mustAsk() && !confirm(lossText() + ' Discard them and open ' + (demo ? 'the demo?' : sel ? 'the chosen photos?' : cull ? 'this manifest?' : 'this shortlist?'))) return;
     T.sheet++;
     T.decisions++;
+    PICK.disarm(); // a preview pick opened for the old sheet attaches nothing here
     closeViewer(false);
     const heldOut = C.heldOutIds(data);
     resetPreviews(stacks, heldOut);
@@ -1182,12 +1435,19 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
       shared: match.shared,
       cull, chrono: cull ? C.chronoOrder(stacks) : [], sug: new Set(cull ? cull.suggested : []),
       view: cull && !cull.suggested.length ? 'all' : 'suggested', hidePicked: false, page: 0, list: [], gapShown: GAP_STEP,
+      sel: sel || null, held: false,
     });
     S.base = S.state.map((st) => ({ ...st }));
     S.previews = match.byId;
+    // A photo sheet shows its own chosen files. Each waits unchecked until its card is on screen.
+    if (S.sel) {
+      S.sel.index = new Map(stacks.map((s, i) => [s.id, i]));
+      S.previews = new Map(stacks.map((s) => [s.id, { status: 'matched' }]));
+    }
     S.art = demo ? new Map(Object.entries(C.demoPlate())) : new Map();
     renderAll();
-    announce(cull ? 'Loaded ' + plural(stacks.length, 'stack', 'stacks') + ' from a whole shoot.' + (demo ? ' This is the synthetic demo shoot.' : '')
+    announce(S.sel ? 'Loaded ' + plural(stacks.length, 'photo', 'photos') + ' from disk, in name order. Nothing is ranked.'
+      : cull ? 'Loaded ' + plural(stacks.length, 'stack', 'stacks') + ' from a whole shoot.' + (demo ? ' This is the synthetic demo shoot.' : '')
       : 'Loaded ' + stacks.length + ' suggestions.' + (demo ? ' This is the synthetic demo shoot.' : ''));
     const first = $('.card');
     if (first) first.focus({ preventScroll: Boolean(quiet) });
@@ -1199,6 +1459,23 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     return data;
   }, false, file.name);
   const openDemo = (quiet, shortlist) => openSheet(async () => (shortlist ? C.demoShortlist() : C.demoCull()), true, '', quiet === true);
+  /* A photo sheet from the files the editor chose. Only names, sizes and dates
+     are read here. A refused choice changes nothing on the open sheet. The
+     open itself goes through openSheet, so unsaved work is asked about. */
+  function openPhotos(list) {
+    clearError();
+    const files = [...list];
+    let built;
+    try {
+      built = C.buildSelection(files.map((f) => ({ name: f.name, size: f.size, lastModified: f.lastModified })));
+    } catch (e) {
+      T.open++; // an older open still loading would otherwise land after this refusal
+      return showError('Photos refused. ' + e.message);
+    }
+    const photos = built.manifest.sheet.photos;
+    const sel = { files: new Map(built.onSheet.map((k, n) => [photos[n].id, files[k]])), index: null, key: null };
+    return openSheet(async () => built.manifest, false, plural(photos.length, 'photo', 'photos') + ' from disk', false, sel);
+  }
 
   async function openDecisions(file) {
     clearError();
@@ -1209,12 +1486,19 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
       if (t !== T.decisions || sheet !== T.sheet) return announce(STALE);
       const doc = C.parseJson(raw);
       if (S.cull && S.demo && doc && doc.version === C.VERSION) throw new Error('These look like decisions for the shortlist demo. Choose Menu then Show the shortlist demo and open them there.');
+      const mismatch = S.sel ? C.selectionMismatch(doc, S.stacks, S.sha) : null;
+      if (mismatch) throw new Error(mismatch);
       state = C.parseDecisions(doc, S.stacks, S.sha, Boolean(S.cull));
     } catch (e) {
       if (t === T.decisions && sheet === T.sheet) showError('Decisions refused. ' + e.message);
       return;
     }
-    if (mustAsk() && !confirm('Your changes are not exported. Replace them with the opened decisions?')) return;
+    /* A photo sheet always asks. Equal names, sizes and dates are the whole match and prove no contents. */
+    if (S.sel && !confirm('These decisions match the names, sizes and dates of all ' + plural(S.cull.inputRecords, 'chosen file', 'chosen files')
+      + '. That cannot prove the files hold the same pictures, so check them by eye.'
+      + (mustAsk() ? ' ' + lossText() + ' They will be replaced.' : '') + ' Restore the decisions?')) return announce('Nothing was applied.');
+    if (!S.sel && mustAsk() && !confirm(lossText() + ' Replace them with the opened decisions?')) return;
+    S.held = false; // a person confirmed the replacement
     S.state = state;
     S.base = state.map((st) => ({ ...st }));
     S.baseNote = 'Matches opened decisions';
@@ -1249,7 +1533,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   }
   async function attachPreviews(list) {
     clearError();
-    if (!S.sha || S.demo) return;
+    if (!S.sha || S.demo || S.sel) return; // a photo sheet shows its own chosen files and never takes previews
     const t = ++T.previews;
     S.files = S.files.concat([...list]);
     const files = S.files, made = [];
@@ -1303,6 +1587,46 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     announce(note.textContent);
   }
 
+  /* Photo sheet only. Checks the files of the cards on this page and of the
+     stack in the larger view, through the one shared queue, so at most
+     PAGE_CHECKS files are read or decoded at once across page turns. The
+     larger view's file goes first. A file shows only once it is read, sniffed
+     and decoded. Addresses of photos that left are released first. A page
+     turn, a newer call or another sheet makes older checks stale. Waiting ones
+     are skipped and running ones release what they made. */
+  function checkPage() {
+    const sel = S.sel;
+    if (!sel) return;
+    const wanted = new Set(S.list.slice(S.page * PAGE, (S.page + 1) * PAGE).map((i) => S.stacks[i].id));
+    const inView = V.i >= 0 && S.stacks[V.i] ? S.stacks[V.i].id : null;
+    if (inView) wanted.add(inView);
+    const key = [...wanted].join('/'); // names on a photo sheet never hold a slash
+    if (key === sel.key) return;
+    sel.key = key;
+    const t = ++T.previews;
+    const plan = C.pagePlan(S.previews, wanted);
+    for (const u of plan.release) { URL.revokeObjectURL(u); S.urls.delete(u); }
+    S.previews = plan.next;
+    const ids = plan.check.includes(inView) ? [inView, ...plan.check.filter((id) => id !== inView)] : plan.check;
+    CHECKS.run(ids.map((id) => ({ id, file: sel.files.get(id) })), {
+      maxBytes: MAX_PREVIEW,
+      live: () => t === T.previews && S.sel === sel,
+      head: (f) => f.slice(0, 16).arrayBuffer().then((b) => new Uint8Array(b)),
+      url: (f) => URL.createObjectURL(f),
+      decodes,
+      revoke: (u) => URL.revokeObjectURL(u),
+      report: (id, r) => { if (r.url) S.urls.add(r.url); S.previews.set(id, r); showChecked(id); },
+    }).catch(() => {});
+  }
+  /* Swap in the checked frame of one photo without drawing the page again, so focus stays put. */
+  function showChecked(id) {
+    const i = S.sel.index.get(id);
+    const box = document.querySelector('#card-' + i + ' .stage .frame');
+    if (box) box.replaceWith(frame(id, true));
+    const big = V.i === i ? $('#v-frames .frame') : null;
+    if (big) big.replaceWith(frame(id, true));
+  }
+
   // ---- editing -----------------------------------------------------------
   function commit(i, next, msg) {
     S.undo.push({ i, prev: S.state[i] });
@@ -1353,10 +1677,15 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
+    /* A cancelled save would lose the changes and the page cannot see it. So
+       any sheet but the demo keeps asking before it is replaced or closed. */
+    S.held = C.holdAfterExport(S.held, changedCount(), S.demo);
     S.base = S.state.map((st) => ({ ...st }));
     S.baseNote = 'Download started · keep the file';
     renderCards();
-    announce('Download started. Check that the decisions file arrived and keep it. This page keeps no copy.');
+    announce('Download started. Check that the decisions file arrived and keep it. This page keeps no copy.'
+      + (S.sel ? ' To carry on, choose the same files, then Open decisions.' : '')
+      + (S.held ? ' Because it cannot tell whether the file was saved, the page still asks before this sheet or its decisions are replaced, and asks the browser to warn before the tab closes.' : ''));
   }
 
   // ---- words on a card ---------------------------------------------------
@@ -1391,13 +1720,23 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
       h('span', { class: 'offline-mark', 'aria-hidden': 'true', text: mark }), big ? h('span', { class: 'offline-why', 'aria-hidden': 'true', text: why }) : null);
   }
   /* A preview that fails to draw later, for example because its file moved,
-     turns into a refused box and is no longer counted as shown. */
-  function broken(id, big) {
+     turns into a refused box and is no longer counted as shown. The same
+     address can be on a card, in the larger view and behind a RAW's proxy, so
+     every frame still drawing it is refused together. Frames that already show
+     a newer address keep it. Only the first error passes the guard, so the
+     address is revoked once and nothing is drawn again. */
+  function broken(id, big, url) {
     return (e) => {
-      const p = S.previews.get(id);
-      if (p && p.status === 'shown') S.previews.set(id, Object.assign({}, p, { status: 'undecodable', url: undefined }));
-      const box = e.target.closest('.frame');
-      if (box) { box.classList.remove('is-proxy'); box.replaceChildren(offlineBox(C.basename(id), 'undecodable', big)); }
+      // Only the image drawn from the address the record still shows may change it. A late error from an older one is ignored.
+      const next = C.brokenPreview(S.previews, id, url);
+      if (!next) return;
+      if (S.sel) { URL.revokeObjectURL(url); S.urls.delete(url); } // a photo sheet lets the dead address go at once
+      S.previews.set(id, next);
+      const own = e.target.closest('.frame');
+      C.refuseMounted(document.querySelectorAll('.frame img'), url, (box) => {
+        box.classList.remove('is-proxy');
+        box.replaceChildren(offlineBox(C.basename(id), 'undecodable', box === own ? big : !box.closest('.alt')));
+      });
     };
   }
   /* What can be drawn for id itself. The demo tile or a decoded preview. */
@@ -1408,7 +1747,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
         h('img', { src: plateUrl(), alt, decoding: 'async', draggable: 'false' }));
     }
     const p = S.previews.get(id);
-    if (p && p.status === 'shown' && p.url) return h('img', { src: p.url, alt, decoding: 'async', draggable: 'false', onerror: broken(id, big) });
+    if (p && p.status === 'shown' && p.url) return h('img', { src: p.url, alt, decoding: 'async', draggable: 'false', onerror: broken(id, big, p.url) });
     return null;
   }
   function frame(id, big) {
@@ -1423,7 +1762,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
           h('span', { class: 'proxy-tag', 'aria-hidden': 'true', title: 'Showing ' + p.rawPreview, text: big ? 'RAW preview · ' + p.rawPreview : 'RAW preview' }));
       }
     }
-    const own = picture(id, S.demo ? 'Synthetic demo frame ' + name + ', not a real photograph' : 'Chosen file named ' + name + ', matched by name only', big);
+    const own = picture(id, S.demo ? 'Synthetic demo frame ' + name + ', not a real photograph' : S.sel ? 'Chosen file ' + name : 'Chosen file named ' + name + ', matched by name only', big);
     if (own) return h('div', { class: 'frame' }, own);
     /* A RAW in an exact pair shows its JPEG, labelled as a proxy. The RAW id
        stays the chosen frame. Its rating and decision are untouched. */
@@ -1444,7 +1783,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     const swapped = st.chosen !== s.id;
     const all = C.members(s);
     const changed = !same(st, base);
-    const cull = Boolean(S.cull), rescued = cull && st.picked && !S.sug.has(i);
+    const cull = Boolean(S.cull), rescued = isRescued(i);
     const stateText = [st.picked ? (rescued ? 'Picked, rescued from outside the suggestions' : 'Picked') : cull ? 'Not picked' : 'Unpicked', st.pinned ? 'pinned' : null,
       st.second ? 'flagged for a second look' : null, swapped ? 'alternate chosen' : null, changed ? 'changed, not exported' : null].filter(Boolean).join(', ');
     const d = describe(s, swapped);
@@ -1479,14 +1818,15 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
             : st.picked ? null : h('span', { class: 'out', text: 'Unpicked' }),
           cull && S.view !== 'suggested' && S.sug.has(i) ? h('span', { text: 'Suggested' }) : null,
           st.second ? h('span', { class: 'caution', text: 'Second look' }) : null,
-          swapped ? h('span', { class: 'caution', text: 'Alternate, judge by eye' }) : h('span', { class: s.source === 'editor' ? 'by-editor' : null, text: ratingText(s) }),
+          S.sel ? h('span', { text: 'From disk' })
+            : swapped ? h('span', { class: 'caution', text: 'Alternate, judge by eye' }) : h('span', { class: s.source === 'editor' ? 'by-editor' : null, text: ratingText(s) }),
           stacked ? h('span', { text: groupText(s, all.length) }) : null,
-          h('span', { text: s.time ? timeText(s.time) : 'Time unknown' })),
+          h('span', { text: S.sel ? sizeText(s) : s.time ? timeText(s.time) : 'Time unknown' })),
         icon('more')),
       h('div', { class: 'why-body' },
         swapped ? h('p', { class: 'swap-note', text: 'Rating and text belong to the original pick ' + nameOf(s.id) + '. Judge this frame by eye.' }) : null,
         h('div', { class: 'desc' + (d.copied ? ' copied' : '') }, h('span', { class: 'lbl', text: d.label }), s.scene ? h('p', { text: s.scene }) : null),
-        h('div', {}, h('span', { class: 'lbl', text: cull ? 'Evidence from the records' : 'Why it was suggested' }),
+        h('div', {}, h('span', { class: 'lbl', text: S.sel ? 'About this file' : cull ? 'Evidence from the records' : 'Why it was suggested' }),
           h('ul', {}, s.evidence.length ? s.evidence.map((e) => h('li', { text: e })) : h('li', { text: 'No evidence recorded.' }))),
         s.time ? h('p', { class: 'fact', text: 'Recorded ' + s.time }) : null));
 
@@ -1560,6 +1900,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     } else if (keep && !slice.length) $('#views [aria-pressed="true"]').focus();
     renderStatus();
     if (V.i >= 0) renderViewer(false);
+    checkPage();
   }
   /* Move focus to place pos in the list, turning the page when needed. */
   function goTo(pos) {
@@ -1616,10 +1957,10 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     $('#export-decisions').disabled = !open;
     $('#export-decisions').classList.toggle('primary', n > 0); // lights up only when there is something to export
     $('#open-decisions').disabled = !open;
-    $('#attach-previews').disabled = !open || S.demo;
-    $('#attach-previews').title = S.demo ? 'The demo uses its built-in synthetic print' : '';
-    $('#clear-previews').disabled = !open || S.demo || !S.files.length;
-    const hint = open && !S.demo && !S.files.length ? C.attachHint(S.previews) : null;
+    $('#attach-previews').disabled = !open || S.demo || Boolean(S.sel);
+    $('#attach-previews').title = S.demo ? 'The demo uses its built-in synthetic print' : S.sel ? 'This sheet shows the files you chose' : '';
+    $('#clear-previews').disabled = !open || S.demo || Boolean(S.sel) || !S.files.length;
+    const hint = open && !S.demo && !S.sel && !S.files.length ? C.attachHint(S.previews) : null;
     $('#attach-hint').hidden = !hint;
     if (hint) $('#attach-hint span').textContent = hint;
     if (S.cull) return renderSwitch();
@@ -1634,19 +1975,24 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   function renderSwitch() {
     const m = S.cull, c = C.viewCounts(m.suggested, S.chrono, S.state);
     let rescued = 0;
-    S.state.forEach((st, i) => { if (st.picked && !S.sug.has(i)) rescued++; });
+    S.state.forEach((st, i) => { if (isRescued(i)) rescued++; });
     for (const v of C.VIEWS) {
       $('#n-' + v).textContent = c[v].toLocaleString('en');
       $('#views [data-view="' + v + '"]').setAttribute('aria-pressed', String(S.view === v));
     }
+    $('#views [data-view=suggested]').hidden = Boolean(S.sel); // a photo sheet suggests nothing
     const hide = $('#hide-picked');
     hide.hidden = S.view !== 'all' || !S.chrono.length;
     hide.setAttribute('aria-pressed', String(S.hidePicked));
     $('#h-photos').firstChild.nodeValue = VIEW_NAME[S.view] + ' ';
-    $('#c-photos').textContent = plural(S.list.length, 'stack', 'stacks') + ' in this view · ' + c.picked.toLocaleString('en') + ' picked'
+    $('#c-photos').textContent = plural(S.list.length, S.sel ? 'photo' : 'stack', S.sel ? 'photos' : 'stacks') + ' in this view · ' + c.picked.toLocaleString('en') + ' picked'
       + (rescued ? ', ' + rescued.toLocaleString('en') + ' rescued' : '');
     const total = m.inputRecords.toLocaleString('en');
-    $('#coverage-text').textContent = m.gaps.length
+    if (S.sel) {
+      $('#coverage-text').textContent = m.gaps.length
+        ? m.frames.toLocaleString('en') + ' of ' + total + ' chosen files ' + (m.frames === 1 ? 'is' : 'are') + ' on this sheet.'
+        : 'All ' + total + ' chosen ' + (m.inputRecords === 1 ? 'file is' : 'files are') + ' on this sheet.';
+    } else $('#coverage-text').textContent = m.gaps.length
       ? m.frames.toLocaleString('en') + ' of ' + total + ' submitted records ' + (m.frames === 1 ? 'is' : 'are') + ' on this sheet.'
       : 'All ' + total + ' submitted ' + (m.inputRecords === 1 ? 'record is' : 'records are') + ' on this sheet.';
     $('#show-gaps').textContent = 'See the ' + m.gaps.length.toLocaleString('en') + ' left out';
@@ -1662,10 +2008,13 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     const by = new Map();
     for (const g of m.gaps) by.set(g.reason, (by.get(g.reason) || 0) + 1);
     $('#gaps-note').textContent = m.gaps.length
-      ? [...by].map(([k, n]) => k.replace(/_/g, ' ') + ' ' + n.toLocaleString('en')).join(', ') + '. Folders are left out. A duplicate names an id that also appears elsewhere.'
-      : 'Every input record is on the sheet.';
+      ? [...by].map(([k, n]) => k.replace(/_/g, ' ') + ' ' + n.toLocaleString('en')).join(', ') + (S.sel
+        ? '. Every chosen file is on the sheet or listed here. Names that differ only by case or Unicode form are all left out, so no copy is picked for you. A name that cannot be used reads as its place in name order, like #3.'
+        : '. Folders are left out. A duplicate names an id that also appears elsewhere.')
+      : S.sel ? 'Every chosen file is on the sheet.' : 'Every input record is on the sheet.';
     const shown = m.gaps.slice(0, S.gapShown);
-    $('#gap-list').replaceChildren(...shown.map((g) => h('li', { text: C.basename(g.id) + ' · ' + g.reason.replace(/_/g, ' ') })));
+    // A photo sheet row is the chosen name itself, shown whole as text.
+    $('#gap-list').replaceChildren(...shown.map((g) => h('li', { text: (S.sel ? g.id : C.basename(g.id)) + ' · ' + g.reason.replace(/_/g, ' ') })));
     const more = m.gaps.length - shown.length;
     $('#gaps-more').hidden = more <= 0;
     $('#gaps-more').textContent = 'Show ' + Math.min(more, GAP_STEP) + ' more of ' + more.toLocaleString('en');
@@ -1676,6 +2025,17 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     const rows = [];
     const add = (label, value) => rows.push(h('dt', { text: label }), h('dd', { text: String(value) }));
     renderGaps();
+    if (S.sel) {
+      const m = S.cull;
+      add('Source', 'Files you chose. The page cannot see their folder');
+      add('Kind', 'Photo sheet. JPEG and PNG files in name order, unrated and not ranked');
+      add('Photos', plural(m.stacks.length, 'photo', 'photos') + ' on the sheet');
+      add('Left out', plural(m.gaps.length, 'chosen file', 'chosen files') + ', listed below with the reason');
+      add('Chosen files', m.inputRecords.toLocaleString('en'));
+      add('Previews', 'Only the photos on this page and in the larger view are read and decoded, ' + PAGE_CHECKS + ' at a time');
+      add('Fingerprint', S.sha.slice(0, 12) + ', of the name, size and date of every chosen file. Equal details cannot prove equal contents');
+      return $('#overview').replaceChildren(...rows);
+    }
     if (S.cull) {
       const m = S.cull;
       const alts = m.frames - m.stacks.length;
@@ -1721,6 +2081,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     $('#demo-badge').hidden = !S.demo;
     $('#sheet-name').textContent = !open || S.demo ? 'Contact sheet' : S.name || (cull ? 'Manifest' : 'Shortlist');
     $('#preview-note').hidden = true;
+    $('#selection-note').hidden = !(open && S.sel);
     $('#sheet').classList.toggle('cull', cull);
     $('#switch').hidden = !cull;
     $('#coverage').hidden = !cull;
@@ -1745,7 +2106,13 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     const d = $('#viewer'), i = V.i;
     V.i = -1;
     if (d.open) { if (d.close) d.close(); else d.removeAttribute('open'); }
-    if (refocus && i >= 0) focusCard(i);
+    if (refocus) afterViewer(i);
+  }
+  /* Focus goes back to the card. A photo sheet then lets the closed view's
+     file go, even when the view is now empty and no page is drawn. */
+  function afterViewer(i) {
+    if (i >= 0) focusCard(i);
+    checkPage();
   }
   /* Steps follow the list on screen. A stack that just left the view, for
      example by a pick while Hide picked is on, steps to its old neighbours. */
@@ -1779,10 +2146,12 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     if (at >= 0) V.anchor = at;
     $('#v-pos').textContent = at >= 0 ? (at + 1) + ' / ' + S.list.length : 'Left this view';
     $('#v-title').textContent = nameOf(st.chosen);
-    const cull = Boolean(S.cull), rescued = cull && st.picked && !S.sug.has(i);
+    const cull = Boolean(S.cull), rescued = isRescued(i);
+    const facts = S.sel ? ['From disk', sizeText(s)]
+      : [swapped ? 'Alternate, judge by eye' : ratingText(s), groupText(s, all.length), s.time ? timeText(s.time) : 'Time unknown'];
     $('#v-meta').textContent = [S.demo ? 'Synthetic demo' : null, cull ? VIEW_NAME[S.view] : null,
       cull ? (rescued ? 'Rescued' : st.picked ? 'Picked' : null) : st.picked ? null : 'Unpicked', st.second ? 'Second look' : null,
-      swapped ? 'Alternate, judge by eye' : ratingText(s), groupText(s, all.length), s.time ? timeText(s.time) : 'Time unknown'].filter(Boolean).join('  ·  ');
+      ...facts].filter(Boolean).join('  ·  ');
     $('#v-prev').disabled = C.neighbour(S.list, i, V.anchor, -1) < 0;
     $('#v-next').disabled = C.neighbour(S.list, i, V.anchor, 1) < 0;
     const flag = $('#v-flag');
@@ -1807,6 +2176,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     const note = describe(s, swapped);
     $('#v-note').replaceChildren(h('span', { class: 'lbl' + (note.copied ? ' caution' : ''), text: note.label }), s.scene ? h('span', { text: s.scene }) : null);
     layoutViewer();
+    checkPage(); // a photo sheet checks the stack in view too
     const chosen = grid.querySelector('[aria-pressed="true"]');
     const again = !focusChosen && role ? d.querySelector('[data-role="' + role + '"]') : null;
     const now = document.activeElement;
@@ -1889,7 +2259,11 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     if (e.altKey || e.ctrlKey || e.metaKey) return;
     if (e.key === '?') { e.preventDefault(); openInfo(); }
     else if (!S.cull || !S.sha) return;
-    else if (e.key === 'v' || e.key === 'V') { e.preventDefault(); setView(C.VIEWS[(C.VIEWS.indexOf(S.view) + 1) % C.VIEWS.length], true); }
+    else if (e.key === 'v' || e.key === 'V') {
+      e.preventDefault();
+      const views = S.sel ? C.VIEWS.filter((v) => v !== 'suggested') : C.VIEWS; // V skips Suggested on a photo sheet
+      setView(views[(views.indexOf(S.view) + 1) % views.length], true);
+    }
     else if ((e.key === 'h' || e.key === 'H') && S.view === 'all') { e.preventDefault(); toggleHidePicked(); }
     else if ((e.key === 'PageDown' || e.key === 'PageUp') && !(e.target.closest && e.target.closest('.card'))) {
       const by = e.key === 'PageDown' ? 1 : -1;
@@ -1930,7 +2304,9 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
       if (drop.kind === 'mixed') showError('Nothing was opened. Drop the shortlist JSON on its own, then drop the previews.');
       else if (drop.kind === 'several-json') showError('Nothing was opened. Drop one shortlist JSON at a time.');
       else if (drop.kind === 'shortlist') await openShortlist(files[0]);
-      else if (drop.kind === 'previews' && !(S.sha && !S.demo)) showError('Open your shortlist first. Previews attach to a shortlist, not to the demo.');
+      // Over the demo, pictures start a photo sheet with every dropped file, so the others are listed as left out.
+      else if (drop.kind === 'previews' && !(S.sha && !S.demo)) await openPhotos(files);
+      else if (drop.kind === 'previews' && S.sel) showError('This sheet holds the files you chose. Export, then choose Review photos to start again.');
       else if (drop.kind === 'previews') {
         await attachPreviews(pictures);
         if (drop.other) showError(drop.other + ' dropped file' + (drop.other === 1 ? ' was' : 's were') + ' not JPEG or PNG and ' + (drop.other === 1 ? 'was' : 'were') + ' skipped. Only JPEG and PNG previews attach.');
@@ -1941,6 +2317,8 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   for (const slot of document.querySelectorAll('[data-icon]')) slot.replaceWith(icon(slot.dataset.icon));
   $('#open-shortlist').addEventListener('click', () => $('#shortlist-input').click());
   $('#welcome-open').addEventListener('click', () => $('#shortlist-input').click());
+  $('#welcome-photos').addEventListener('click', () => $('#photos-input').click());
+  $('#open-photos').addEventListener('click', () => $('#photos-input').click());
   $('#load-demo').addEventListener('click', () => openDemo(false));
   $('#load-demo-v1').addEventListener('click', () => openDemo(false, true));
   $('#views').addEventListener('click', (e) => { const b = e.target.closest('[data-view]'); if (b) setView(b.dataset.view, false); });
@@ -1950,15 +2328,24 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   $('#show-gaps').addEventListener('click', () => { openInfo(); $('#gaps-title').scrollIntoView({ block: 'start' }); });
   $('#gaps-more').addEventListener('click', () => { S.gapShown += GAP_STEP; renderGaps(); });
   $('#open-decisions').addEventListener('click', () => $('#decisions-input').click());
-  $('#attach-previews').addEventListener('click', () => $('#preview-input').click());
-  $('#attach-inline').addEventListener('click', () => $('#preview-input').click());
+  /* Either preview button remembers the sheet it was pressed on. Files that
+     come back after another sheet opened attach nothing. Drops never use the
+     picker and keep their own checks. */
+  const pickPreviews = () => { PICK.arm(T.sheet); $('#preview-input').click(); };
+  const takePreviews = (files) => {
+    if (!PICK.take(T.sheet)) return showError('Nothing was attached. The previews were chosen for a sheet that is no longer open.');
+    return attachPreviews(files);
+  };
+  $('#attach-previews').addEventListener('click', pickPreviews);
+  $('#attach-inline').addEventListener('click', pickPreviews);
   $('#clear-previews').addEventListener('click', clearPreviews);
   $('#export-decisions').addEventListener('click', exportDecisions);
   $('#undo').addEventListener('click', undo);
   $('#density').addEventListener('change', (e) => document.documentElement.style.setProperty('--card-min', e.target.value));
   pickFile($('#shortlist-input'), (f) => openShortlist(f[0]));
   pickFile($('#decisions-input'), (f) => openDecisions(f[0]));
-  pickFile($('#preview-input'), attachPreviews);
+  pickFile($('#preview-input'), takePreviews);
+  pickFile($('#photos-input'), openPhotos);
 
   $('#menu-button').addEventListener('click', () => setMenu($('#menu-panel').hidden, false));
   $('#menu-panel').addEventListener('click', (e) => { if (e.target.closest('button')) setMenu(false, true); });
@@ -1980,7 +2367,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   $('#v-pick').addEventListener('click', () => { if (V.i >= 0) togglePick(V.i); });
   $('#v-close').addEventListener('click', () => closeViewer(true));
   /* Esc closes the dialog natively. The card that was in view gets focus back. */
-  $('#viewer').addEventListener('close', () => { const i = V.i; V.i = -1; if (i >= 0) focusCard(i); });
+  $('#viewer').addEventListener('close', () => { const i = V.i; if (i < 0) return; V.i = -1; afterViewer(i); });
   window.addEventListener('resize', layoutViewer);
 
   $('#sheet').addEventListener('keydown', onSheetKey);

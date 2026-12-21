@@ -933,3 +933,678 @@ test('page makes no outside requests and stores nothing', () => {
   const urls = html.match(/https?:\/\/[^\s"'<>)]+/g) || [];
   assert.deepEqual([...new Set(urls)], ['http://www.w3.org/2000/svg']);
 });
+
+// ---- photo sheet: Review photos straight from chosen files -------------------
+// Invented names, sizes and dates only. Stand-ins for File carry no bytes.
+const chosen = (name, size = 1000, lastModified = 1700000000000) => ({ name, size, lastModified });
+const ui = () => /<script id="fdx-ui">([\s\S]*?)<\/script>/.exec(html)[1];
+const fnBody = (src, head) => {
+  const at = src.indexOf(head);
+  assert.ok(at >= 0, head);
+  return src.slice(at, src.indexOf('\n  }\n', at));
+};
+
+test('chosen photos become an unranked whole-shoot manifest in name order', () => {
+  const files = [chosen('b.png', 2), chosen('a.JPG', 4812345), chosen('A_1.jpeg', 7), chosen('notes.txt'), chosen('IMG_1.CR3')];
+  const before = JSON.stringify(files);
+  const { manifest, onSheet, leftOut } = C.buildSelection(files);
+  assert.equal(JSON.stringify(files), before, 'the chosen list is only read');
+  const m = C.validateCull(manifest);
+  // Code unit order, so upper case sorts before lower case.
+  assert.deepEqual(plain(m.stacks.map((s) => s.id)), ['A_1.jpeg', 'a.JPG', 'b.png']);
+  assert.deepEqual(plain(onSheet), [2, 1, 0]);
+  assert.deepEqual(plain(manifest.suggested), []);
+  assert.equal(manifest.sheet.summary.source, C.SELECTION);
+  assert.ok(m.stacks.every((s) => s.rating === null && s.source === 'none' && s.time === null && s.group === null && s.scene === null && !s.alternates.length));
+  assert.deepEqual(plain(m.stacks[1].evidence), ['chosen from disk', '4812345 bytes']);
+  assert.deepEqual(plain(leftOut.map((g) => [g.id, g.reason, g.index])), [['IMG_1.CR3', 'raw_not_decoded', 4], ['notes.txt', 'not_jpeg_or_png', 3]]);
+  // Every chosen file is on the sheet or left out with a reason.
+  assert.equal(m.inputRecords, files.length);
+  assert.equal(m.frames + m.gaps.length, files.length);
+  // It opens on All in name order, with nothing picked and nothing suggested.
+  const state = C.initialState(m.stacks, true);
+  assert.ok(state.every((st) => !st.picked && !st.pinned && !st.second));
+  assert.deepEqual(plain(C.viewList('all', m.suggested, C.chronoOrder(m.stacks), state, false)), [0, 1, 2]);
+  assert.deepEqual(plain(C.viewList('suggested', m.suggested, C.chronoOrder(m.stacks), state, false)), []);
+});
+
+test('names alike in case or Unicode form are all left out and every omission is listed', () => {
+  const files = [chosen('Caf\u00e9.jpg'), chosen('Cafe\u0301.jpg'), chosen('IMG_2.JPG'), chosen('img_2.jpg'), chosen('Stra\u00dfe.jpg'),
+    chosen('STRASSE.JPG'), chosen('ok.png'), chosen('x/y.jpg'), chosen('   '), chosen('a\\b.png'), chosen('z'.repeat(5000) + '.jpg'),
+    chosen('IMG_3.cr3'), chosen('img_3.CR3'), chosen('<img src=x onerror=alert(1)>.jpg')];
+  const { manifest, onSheet, leftOut } = C.buildSelection(files);
+  const m = C.validateCull(manifest);
+  assert.deepEqual(plain(m.stacks.map((s) => s.id)), ['<img src=x onerror=alert(1)>.jpg', 'ok.png'], 'markup in a name stays plain data');
+  assert.equal(onSheet.length + leftOut.length, files.length);
+  assert.deepEqual([...onSheet, ...leftOut.map((g) => g.index)].sort((a, b) => a - b), files.map((_, k) => k), 'each chosen file is accounted for once');
+  const reason = (k) => leftOut.find((g) => g.index === k).reason;
+  for (const k of [0, 1, 2, 3, 4, 5, 11, 12]) assert.equal(reason(k), 'name_repeated', files[k].name);
+  for (const k of [7, 8, 9, 10]) assert.equal(reason(k), 'name_not_usable', String(k));
+  // A name that cannot be an id is named by its place in name order. A slash name stays readable as text.
+  assert.equal(leftOut.find((g) => g.index === 8).id, '#1');
+  assert.equal(leftOut.find((g) => g.index === 10).id, '#' + files.length);
+  assert.equal(leftOut.find((g) => g.index === 7).id, 'x/y.jpg');
+  assert.ok(!m.stacks.some((s) => /[\\/]/.test(s.id)));
+});
+
+test('a refused choice names no file and the limits hold', () => {
+  const quiet = (files, re) => assert.throws(() => C.buildSelection(files), (e) => vmRejection(e) && re.test(e.message) && !e.message.includes('<img'));
+  quiet([chosen('<img src=x>.txt'), chosen('<img src=x>.CR3')], /^None of the chosen files is a JPEG or PNG\.$/);
+  quiet([chosen('<img src=x>.jpg'), chosen('<IMG SRC=X>.JPG')], /no chosen jpeg or png has a name of its own/i);
+  quiet([], /None of the chosen files/);
+  assert.equal(C.LIMITS.stacks, 12000);
+  assert.equal(C.LIMITS.gaps, 100000);
+  const many = (n, ext) => Array.from({ length: n }, (_, k) => chosen('IMG_' + k + ext, 10));
+  assert.equal(C.validateCull(C.buildSelection(many(12000, '.jpg')).manifest).stacks.length, 12000);
+  quiet(many(12001, '.jpg'), /^Choose at most 12,000 photos at a time\.$/);
+  quiet(many(100001, '.txt'), /^Choose at most 100,000 files at a time\.$/);
+  assert.throws(() => C.buildSelection([{ name: 'a.jpg' }]), /could not be read/);
+});
+
+test('the photo fingerprint binds every chosen file by name, size and date, in any order', async () => {
+  const set = () => [chosen('a.jpg', 10, 1), chosen('b.jpg', 20, 2), chosen('c.CR3', 30, 3)];
+  const sha = (files) => C.fingerprint(C.buildSelection(files).manifest);
+  const base = await sha(set());
+  assert.match(base, /^[0-9a-f]{64}$/);
+  assert.equal(await sha(set().reverse()), base, 'choosing order does not matter');
+  const changed = [
+    (f) => { f[1].size = 21; },             // a photo resized
+    (f) => { f[0].lastModified = 9; },      // a photo re-dated
+    (f) => { f[2].size = 31; },             // a left-out file differs
+    (f) => { f.push(chosen('d.txt')); },    // one more left-out file
+    (f) => { f.pop(); },                    // one left-out file fewer
+    (f) => { delete f[0].lastModified; },   // a date the browser did not give
+  ];
+  for (const change of changed) {
+    const f = set();
+    change(f);
+    assert.notEqual(await sha(f), base, change.toString());
+  }
+});
+
+test('photo sheet decisions reopen only on exactly the same chosen files', async () => {
+  const files = () => [...Array.from({ length: 5 }, (_, n) => chosen('IMG_' + n + '.jpg', 100 + n, 1000 + n)), chosen('IMG_9.CR3', 50, 5)];
+  const open = async (list) => {
+    const built = C.buildSelection(list);
+    return { stacks: C.validateCull(built.manifest).stacks, sha: await C.fingerprint(built.manifest) };
+  };
+  const first = await open(files());
+  const state = C.initialState(first.stacks, true);
+  state[1] = { ...state[1], picked: true };
+  state[3] = { ...state[3], second: true };
+  state[4] = { ...state[4], picked: true, pinned: true };
+  const doc = plain(C.buildDecisions(first.stacks, state, first.sha, false, '2026-12-20T00:00:00Z', true));
+  assert.equal(doc.version, 2);
+  assert.equal(doc.manifest_sha256, first.sha);
+  // The same files chosen again in another order restore everything.
+  const again = await open(files().reverse());
+  assert.equal(again.sha, first.sha);
+  assert.equal(C.selectionMismatch(doc, again.stacks, again.sha), null);
+  assert.deepEqual(plain(C.parseDecisions(doc, again.stacks, again.sha, true)), plain(state));
+  // Anything else is refused whole, with counts only. Nothing is narrowed to the files that still match.
+  const cases = [
+    [(f) => f.splice(0, 1), /^1 of the 5 photos these decisions name is not among the chosen files\./],
+    [(f) => f.splice(0, 2), /^2 of the 5 photos these decisions name are not among the chosen files\./],
+    [(f) => f.push(chosen('IMG_7.jpg')), /^The chosen files hold 1 photo these decisions do not name\./],
+    [(f) => { f[2].size += 1; }, /^The photo names match, but a file size or date differs/],
+    [(f) => { f[2].lastModified += 1; }, /^The photo names match, but a file size or date differs/],
+    [(f) => { f[5].size += 1; }, /or the files left out are not the same/],
+  ];
+  for (const [change, re] of cases) {
+    const f = files();
+    change(f);
+    const other = await open(f);
+    assert.notEqual(other.sha, first.sha);
+    const why = C.selectionMismatch(doc, other.stacks, other.sha);
+    assert.match(why, re);
+    assert.match(why, /Nothing was applied\.$/);
+    assert.ok(!why.includes('IMG_'), 'no file name is repeated');
+    assert.throws(() => C.parseDecisions(doc, other.stacks, other.sha, true), /different or changed/);
+  }
+  // Other files fall through to the usual reasons.
+  assert.equal(C.selectionMismatch({ format: 'other' }, first.stacks, 'x'), null);
+  const v1 = demo();
+  const v1Stacks = C.validateShortlist(v1);
+  assert.equal(C.selectionMismatch(plain(C.buildDecisions(v1Stacks, C.initialState(v1Stacks), await C.fingerprint(v1), false, null)), first.stacks, first.sha), null);
+});
+
+test('a page turn releases what left and keeps refusals', () => {
+  const prev = new Map([
+    ['a.jpg', { status: 'shown', url: 'blob:a' }], ['b.jpg', { status: 'shown', url: 'blob:b' }],
+    ['c.jpg', { status: 'bad' }], ['d.jpg', { status: 'matched' }], ['e.jpg', { status: 'matched' }],
+  ]);
+  const snapshot = JSON.stringify([...prev]);
+  const plan = C.pagePlan(prev, new Set(['b.jpg', 'c.jpg', 'd.jpg']));
+  assert.deepEqual(plain(plan.release), ['blob:a']);
+  assert.deepEqual(plain(plan.next.get('a.jpg')), { status: 'matched' });
+  assert.equal(plan.next.get('b.jpg').url, 'blob:b');
+  assert.equal(plan.next.get('c.jpg').status, 'bad');
+  assert.deepEqual(plain(plan.check), ['d.jpg'], 'only unchecked photos in view are read');
+  assert.equal(JSON.stringify([...prev]), snapshot, 'the old map is not touched');
+  // Back on the first page, the released photo is checked again.
+  assert.deepEqual(plain(C.pagePlan(plan.next, new Set(['a.jpg'])).check), ['a.jpg']);
+});
+
+// A stand-in for the browser side of checkFiles. Every read and decode
+// resolves on a later turn, so overlap and stale results are real.
+const JPEG = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0]);
+const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const later = (fn) => new Promise((resolve, reject) => setImmediate(() => { try { resolve(fn()); } catch (e) { reject(e); } }));
+// meter, when given, counts reads and decodes in flight across several ios.
+function fakeIo(limit = 2, meter) {
+  const io = {
+    limit, maxBytes: 100, alive: true, active: 0, peak: 0, heads: [], made: [], revoked: [], reported: [], log: [], n: 0,
+    live: () => io.alive,
+    head: (f) => { io.heads.push(f.name); m.active++; m.peak = Math.max(m.peak, m.active);
+      return later(() => { m.active--; if (f.head === 'throw') throw new Error('moved'); return f.head; }); },
+    url: (f) => { const u = 'blob:' + (++io.n) + ':' + f.name; io.made.push(u); return u; },
+    decodes: (u) => { m.active++; m.peak = Math.max(m.peak, m.active);
+      return later(() => { m.active--; io.log.push('decoded ' + u); if (io.onDecode) io.onDecode(u); return !u.endsWith(':bad-pixels.jpg'); }); },
+    revoke: (u) => io.revoked.push(u),
+    report: (id, r) => { io.log.push('report ' + id); io.reported.push([id, r]); if (io.onReport) io.onReport(id, r); },
+  };
+  const m = meter || io;
+  return io;
+}
+const job = (name, head, size = 10) => ({ id: name, file: { name, size, head } });
+
+test('page files are read, sniffed and decoded a few at a time before they show', async () => {
+  const io = fakeIo(2);
+  const jobs = [job('a.jpg', JPEG), job('b.png', JPEG), job('c.jpg', 'throw'), job('bad-pixels.jpg', JPEG), job('e.jpg', JPEG, 1000),
+    job('f.jpg', JPEG), job('g.png', PNG), job('h.jpg', PNG)];
+  await C.checkFiles(jobs, io);
+  const got = Object.fromEntries(io.reported.map(([id, r]) => [id, r.status]));
+  assert.deepEqual(got, { 'a.jpg': 'shown', 'b.png': 'bad', 'c.jpg': 'unreadable', 'bad-pixels.jpg': 'undecodable', 'e.jpg': 'too-big',
+    'f.jpg': 'shown', 'g.png': 'shown', 'h.jpg': 'bad' });
+  assert.ok(!io.heads.includes('e.jpg'), 'a file over the size cap is never read');
+  assert.equal(io.peak, 2, 'never more than the limit at once');
+  // Only sniffed files get an address. A failed decode releases its address and never reports one.
+  assert.deepEqual(io.made.map((u) => u.split(':').pop()), ['a.jpg', 'bad-pixels.jpg', 'f.jpg', 'g.png']);
+  assert.deepEqual(io.revoked.map((u) => u.split(':').pop()), ['bad-pixels.jpg']);
+  for (const [id, r] of io.reported) {
+    if (r.status !== 'shown') { assert.equal(r.url, undefined, id); continue; }
+    assert.ok(io.made.includes(r.url) && !io.revoked.includes(r.url), id);
+    assert.ok(io.log.indexOf('decoded ' + r.url) < io.log.indexOf('report ' + id), id + ' decoded before shown');
+  }
+});
+
+test('a page turn during checks drops every older result and releases its addresses', async () => {
+  // The page turns right after the first photo shows. The second worker is mid-decode.
+  const io = fakeIo(2);
+  io.onReport = () => { io.alive = false; };
+  await C.checkFiles(['p1.jpg', 'p2.jpg', 'p3.jpg', 'p4.jpg', 'p5.jpg'].map((n) => job(n, JPEG)), io);
+  assert.equal(io.reported.length, 1);
+  assert.equal(io.heads.length, 2, 'nothing new is read once stale');
+  const shown = io.reported[0][1].url;
+  assert.deepEqual(io.made.filter((u) => u !== shown).sort(), io.revoked.slice().sort(), 'every other address is released');
+  assert.ok(!io.revoked.includes(shown));
+  // Stale while the bytes are read: no address is made at all.
+  const reading = fakeIo(1);
+  reading.head = (f) => later(() => { reading.alive = false; return JPEG; });
+  await C.checkFiles([job('q.jpg', JPEG)], reading);
+  assert.deepEqual([reading.made, reading.reported], [[], []]);
+  // Stale while decoding: the decoded address is released and nothing is reported.
+  const drawing = fakeIo(1);
+  drawing.onDecode = () => { drawing.alive = false; };
+  await C.checkFiles([job('r.jpg', JPEG)], drawing);
+  assert.equal(drawing.reported.length, 0);
+  assert.deepEqual(drawing.revoked, drawing.made);
+  assert.equal(drawing.made.length, 1);
+});
+
+test('file sizes read plainly', () => {
+  assert.deepEqual([0, 1, 999, 2500, 999499, 999500, 4812345, -1, NaN].map((n) => C.fileSize(n)),
+    ['0 bytes', '1 byte', '999 bytes', '3 KB', '999 KB', '1.0 MB', '4.8 MB', 'Size unknown', 'Size unknown']);
+});
+
+test('the page wires Review photos through the picker, guards each step and keeps old sheets as they were', () => {
+  for (const id of ['welcome-photos', 'open-photos', 'photos-input', 'selection-note']) {
+    assert.equal(html.split('id="' + id + '"').length - 1, 1, 'exactly one #' + id);
+  }
+  assert.match(html, /<input type="file" id="photos-input" accept="\.jpg,\.jpeg,\.png,image\/jpeg,image\/png" multiple hidden>/);
+  assert.match(html, /class="primary" id="welcome-photos"/);
+  assert.match(html, /<button type="button" id="welcome-open">/);
+  // Only the explicit picker or a drop. No folder access of any kind.
+  for (const api of ['showDirectoryPicker', 'showOpenFilePicker', 'webkitGetAsEntry', 'getAsFileSystemHandle', 'webkitRelativePath', 'webkitdirectory']) {
+    assert.ok(!html.includes(api), api);
+  }
+  const src = ui();
+  assert.match(src, /\$\('#welcome-photos'\)\.addEventListener\('click', \(\) => \$\('#photos-input'\)\.click\(\)\)/);
+  assert.match(src, /\$\('#open-photos'\)\.addEventListener\('click', \(\) => \$\('#photos-input'\)\.click\(\)\)/);
+  assert.match(src, /pickFile\(\$\('#photos-input'\), openPhotos\)/);
+  // A refused choice returns before anything opens. The open asks about unsaved work like any other sheet.
+  const photos = fnBody(src, 'function openPhotos(list) {');
+  assert.ok(photos.indexOf('C.buildSelection(') < photos.indexOf("return showError('Photos refused. '"));
+  assert.ok(photos.indexOf("return showError('Photos refused. '") < photos.indexOf('return openSheet('));
+  assert.match(fnBody(src, 'async function openSheet('), /if \(mustAsk\(\) && !confirm\(/);
+  // Decisions on a photo sheet: counts-only refusal first, then a question every time. No narrowing helper exists.
+  const decisions = fnBody(src, 'async function openDecisions(file) {');
+  assert.ok(decisions.indexOf('C.selectionMismatch(') < decisions.indexOf('C.parseDecisions('));
+  assert.match(decisions, /if \(S\.sel && !confirm\(/);
+  assert.equal(C.narrowToDecisions, undefined);
+  // Only the page in view and the larger view are checked, with a stale guard tied to this sheet.
+  const check = fnBody(src, 'function checkPage() {');
+  assert.ok(check.indexOf('C.pagePlan(') < check.indexOf('CHECKS.run('));
+  assert.ok(check.indexOf('URL.revokeObjectURL(u)') < check.indexOf('CHECKS.run('), 'released before new reads start');
+  assert.match(check, /S\.list\.slice\(S\.page \* PAGE, \(S\.page \+ 1\) \* PAGE\)/);
+  assert.match(check, /V\.i >= 0/);
+  assert.match(check, /live: \(\) => t === T\.previews && S\.sel === sel/);
+  // One queue made once for the whole page, so the bound holds across page turns and sheets.
+  assert.match(src, /const CHECKS = C\.checkQueue\(PAGE_CHECKS\);/);
+  assert.equal((src.match(/C\.checkQueue\(/g) || []).length, 1);
+  assert.ok(!src.includes('C.checkFiles('), 'no per-call queue in the page');
+  assert.match(fnBody(src, 'function renderCull(focusI) {'), /checkPage\(\);/);
+  assert.match(fnBody(src, 'function renderViewer(focusChosen) {'), /checkPage\(\);/);
+  // A new sheet bumps the same counter, so a check from the last sheet never lands.
+  assert.match(fnBody(src, 'function resetPreviews('), /T\.previews\+\+/);
+  // Rescued is gated on the photo sheet in one place used by the card, the viewer and the counts.
+  assert.match(src, /const isRescued = \(i\) => Boolean\(S\.cull\) && !S\.sel && /);
+  assert.equal((src.match(/!S\.sug\.has\(i\)/g) || []).length, 1);
+  assert.equal((src.match(/isRescued\(i\)/g) || []).length, 3);
+  // Suggested is hidden and V skips it. Attach and Clear previews stay off. Drops on a photo sheet are refused.
+  assert.match(src, /\$\('#views \[data-view=suggested\]'\)\.hidden = Boolean\(S\.sel\)/);
+  assert.match(src, /S\.sel \? C\.VIEWS\.filter\(\(v\) => v !== 'suggested'\) : C\.VIEWS/);
+  assert.match(src, /\$\('#attach-previews'\)\.disabled = !open \|\| S\.demo \|\| Boolean\(S\.sel\)/);
+  assert.match(src, /This sheet holds the files you chose\. Export, then choose Review photos to start again\./);
+  assert.match(src, /To carry on, choose the same files, then Open decisions\./);
+});
+
+// ---- review fixes: own extensions, sharp-s folding, one shared queue, stale errors, held downloads ----
+
+test('only own picture extensions count and sharp s folds with ss, so lookalikes are all left out', () => {
+  // The reported case: only ok.jpg may reach the sheet.
+  const reported = C.buildSelection(['ok.jpg', 'ß.jpg', 'ẞ.jpg', 'x.constructor'].map((name) => ({ name, size: 2, lastModified: 4 })));
+  assert.deepEqual(plain(reported.manifest.sheet.photos.map((p) => p.id)), ['ok.jpg']);
+  const why = Object.fromEntries(reported.leftOut.map((g) => [g.id, g.reason]));
+  assert.deepEqual(why, { 'ß.jpg': 'name_repeated', 'ẞ.jpg': 'name_repeated', 'x.constructor': 'not_jpeg_or_png' });
+  // Duplicate variants. Each group is one name on a case or form insensitive disk, so every copy is left out.
+  const groups = [
+    ['ss.jpg', 'SS.JPG', 'ß.JPG', 'ẞ.jpg'],
+    ['Straße.png', 'STRAẞE.png', 'strasse.PNG'],
+    ['\uff4f\uff4b2.jpg', 'OK2.jpg'],          // fullwidth letters and digit
+    ['\ufb01le.jpg', 'FILE.jpg'],               // fi ligature
+    ['\u212a.png', 'k.png'],                    // Kelvin sign
+  ];
+  const odd = ['y.CONSTRUCTOR', 'z.constructor', 'w.toString', 'v.valueOf', 'u.__proto__'];
+  const files = [...groups.flat(), ...odd, 'plain.png', 'sz.jpg'].map((name) => chosen(name));
+  const { manifest, onSheet, leftOut } = C.buildSelection(files);
+  assert.deepEqual(plain(C.validateCull(manifest).stacks.map((s) => s.id)), ['plain.png', 'sz.jpg']);
+  assert.equal(onSheet.length + leftOut.length, files.length);
+  for (const name of groups.flat()) assert.equal(leftOut.find((g) => g.id === name).reason, 'name_repeated', name);
+  for (const name of odd) assert.equal(leftOut.find((g) => g.id === name).reason, 'not_jpeg_or_png', name);
+  // Nothing but lookalikes and prototype names is still refused whole.
+  assert.throws(() => C.buildSelection([chosen('ß.jpg'), chosen('ẞ.jpg'), chosen('x.constructor')]), /no chosen jpeg or png has a name of its own/i);
+  assert.throws(() => C.buildSelection([chosen('x.constructor')]), (e) => vmRejection(e) && e.message === 'None of the chosen files is a JPEG or PNG.');
+  // A record named like a prototype key is unsupported, never matched or read.
+  const stacks = pairs(['/s/x.constructor'], ['/s/a.jpg']);
+  const { byId } = C.matchPreviews(stacks, [chosen('x.constructor'), chosen('a.jpg')]);
+  assert.equal(byId.get('/s/x.constructor').status, 'unsupported');
+  assert.equal(byId.get('/s/a.jpg').status, 'matched');
+});
+
+test('a prototype extension is refused before any read', async () => {
+  const io = fakeIo(2);
+  await C.checkFiles([job('x.constructor', JPEG), job('y.CONSTRUCTOR', JPEG)], io);
+  assert.deepEqual(io.reported.map(([id, r]) => [id, r.status]), [['x.constructor', 'bad'], ['y.CONSTRUCTOR', 'bad']]);
+  assert.deepEqual([io.heads, io.made], [[], []]);
+});
+
+// Waits on later turns until cond holds, so tests follow real interleavings.
+const until = async (cond) => {
+  for (let n = 0; n < 2000 && !cond(); n++) await new Promise((r) => setImmediate(r));
+  assert.ok(cond(), 'condition reached');
+};
+
+test('one queue keeps at most four checks in flight across overlapping page turns and drops stale work', async () => {
+  const meter = { active: 0, peak: 0 };
+  const queue = C.checkQueue(4);
+  const names = (p, n) => Array.from({ length: n }, (_, k) => job(p + k + '.jpg', JPEG));
+  // Page 1 decodes hang until released, like large photos still decoding.
+  const page1 = fakeIo(4, meter);
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  page1.decodes = (u) => { meter.active++; meter.peak = Math.max(meter.peak, meter.active); return gate.then(() => { meter.active--; return true; }); };
+  const r1 = queue.run(names('a', 8), page1);
+  await until(() => page1.made.length === 4);
+  assert.equal(queue.active(), 4);
+  assert.equal(meter.active, 4, 'four decodes are pending');
+  // Turn to page 2 while all four still decode. Nothing of page 2 may start yet.
+  page1.alive = false;
+  const page2 = fakeIo(4, meter);
+  const r2 = queue.run(names('b', 8), page2);
+  assert.equal(queue.waiting(), 8, 'the waiting rest of page 1 is dropped');
+  await until(() => true);
+  assert.deepEqual(page2.heads, [], 'page 2 waits for a free place');
+  assert.equal(meter.active, 4);
+  // Turn again to page 3 before page 2 ever ran.
+  page2.alive = false;
+  const page3 = fakeIo(4, meter);
+  const r3 = queue.run(names('c', 6), page3);
+  assert.equal(queue.waiting(), 6, 'stale page 2 is skipped unread');
+  release();
+  await Promise.all([r1, r2, r3]);
+  assert.equal(meter.peak, 4, 'never more than four in flight, old and new together');
+  assert.equal(queue.active(), 0);
+  assert.equal(queue.waiting(), 0);
+  // Page 1: four started, none reported, every address it made released.
+  assert.equal(page1.heads.length, 4);
+  assert.deepEqual(page1.reported, []);
+  assert.deepEqual(page1.revoked.slice().sort(), page1.made.slice().sort());
+  // Page 2 never read a byte.
+  assert.deepEqual([page2.heads, page2.made, page2.reported], [[], [], []]);
+  // Page 3 shows everything and keeps its addresses.
+  assert.deepEqual(page3.reported.map(([id, r]) => [id, r.status]), names('c', 6).map((j) => [j.id, 'shown']));
+  assert.deepEqual(page3.revoked, []);
+});
+
+test('a check that throws is refused, never left on the checking mark, and the queue carries on', async () => {
+  const io = fakeIo(1);
+  io.url = (f) => { if (f.name === 'boom.jpg') throw new Error('no address'); const u = 'blob:' + f.name; io.made.push(u); return u; };
+  let first = true;
+  io.onReport = () => { if (first) { first = false; throw new Error('drawing failed'); } };
+  await C.checkFiles([job('a.jpg', JPEG), job('boom.jpg', JPEG), job('c.jpg', JPEG)], io);
+  assert.deepEqual(io.reported.map(([id, r]) => [id, r.status]), [['a.jpg', 'shown'], ['boom.jpg', 'unreadable'], ['c.jpg', 'shown']]);
+});
+
+test('closing the larger view on an empty Picked list still lets its photo go', () => {
+  // Three photos. The one in the larger view is the only pick, then unpicked there, so Picked is empty.
+  const { manifest } = C.buildSelection([chosen('a.jpg'), chosen('b.jpg'), chosen('c.jpg')]);
+  const m = C.validateCull(manifest);
+  const state = C.initialState(m.stacks, true);
+  const list = C.viewList('picked', m.suggested, C.chronoOrder(m.stacks), state, false);
+  assert.deepEqual(plain(list), []);
+  // While open, the larger view held b.jpg. After closing, nothing is wanted.
+  const previews = new Map([['a.jpg', { status: 'matched' }], ['b.jpg', { status: 'shown', url: 'blob:b' }], ['c.jpg', { status: 'bad' }]]);
+  const plan = C.pagePlan(previews, new Set());
+  assert.deepEqual(plain(plan.release), ['blob:b']);
+  assert.deepEqual(plain(plan.check), []);
+  // The page runs that check on every close, after focus, even when no card is drawn.
+  const src = ui();
+  const after = fnBody(src, 'function afterViewer(i) {');
+  assert.match(after, /\n    checkPage\(\);$/, 'checkPage runs unconditionally');
+  assert.match(fnBody(src, 'function closeViewer(refocus) {'), /if \(refocus\) afterViewer\(i\);/);
+  assert.match(src, /\$\('#viewer'\)\.addEventListener\('close', \(\) => \{ const i = V\.i; if \(i < 0\) return; V\.i = -1; afterViewer\(i\); \}\);/);
+  // focusCard draws nothing for an empty list, which is why the close path checks on its own.
+  assert.match(fnBody(src, 'function focusCard(i) {'), /if \(S\.list\.length\) renderCull/);
+  // The larger view's own file is queued first.
+  assert.match(fnBody(src, 'function checkPage() {'), /\[inView, \.\.\.plan\.check\.filter\(\(id\) => id !== inView\)\]/);
+});
+
+test('a late error from an old image never evicts the newer file with its name', () => {
+  const previews = new Map([['a.jpg', { status: 'shown', url: 'blob:new' }], ['b.jpg', { status: 'matched' }]]);
+  const snapshot = JSON.stringify([...previews]);
+  assert.equal(C.brokenPreview(previews, 'a.jpg', 'blob:old'), null, 'an older address changes nothing');
+  assert.equal(C.brokenPreview(previews, 'a.jpg', undefined), null);
+  assert.equal(C.brokenPreview(previews, 'b.jpg', 'blob:new'), null, 'a record not shown changes nothing');
+  assert.equal(C.brokenPreview(previews, 'zz.jpg', 'blob:new'), null);
+  assert.equal(JSON.stringify([...previews]), snapshot, 'the map is only read');
+  assert.deepEqual(plain(C.brokenPreview(previews, 'a.jpg', 'blob:new')), { status: 'undecodable' });
+  // The page binds each image to its own address and checks it before any revoke or change.
+  const src = ui();
+  const broken = fnBody(src, 'function broken(id, big, url) {');
+  const guard = broken.indexOf('C.brokenPreview(S.previews, id, url)');
+  assert.ok(guard > 0 && broken.indexOf('if (!next) return;') > guard);
+  assert.ok(broken.indexOf('if (!next) return;') < broken.indexOf('URL.revokeObjectURL('));
+  assert.ok(broken.indexOf('if (!next) return;') < broken.indexOf('S.previews.set('));
+  assert.ok(broken.indexOf('if (!next) return;') < broken.indexOf('replaceChildren('));
+  assert.match(src, /onerror: broken\(id, big, p\.url\)/);
+  assert.equal((src.match(/broken\(/g) || []).length, 2, 'one definition and one use');
+});
+
+test('a refused photo choice cancels an older open still loading', () => {
+  const photos = fnBody(ui(), 'function openPhotos(list) {');
+  const bump = photos.indexOf('T.open++');
+  assert.ok(bump > photos.indexOf('C.buildSelection('));
+  assert.ok(bump < photos.indexOf("return showError('Photos refused. '"));
+  // openSheet drops any result whose generation is no longer current.
+  assert.match(fnBody(ui(), 'async function openSheet('), /if \(t !== T\.open\) return;/);
+});
+
+test('changed photo sheets keep asking after a download until a person confirms', () => {
+  // Pure rule.
+  assert.equal(C.unsavedWork(0, false, false), null);
+  assert.equal(C.unsavedWork(2, false, false), 'changes');
+  assert.equal(C.unsavedWork(0, false, true), 'download', 'a download alone may have been cancelled');
+  assert.equal(C.unsavedWork(3, false, true), 'changes');
+  assert.equal(C.unsavedWork(5, true, true), null, 'demo edits are not work');
+  // Wiring. Export holds any changed sheet but the demo, before its changes stop counting.
+  const src = ui();
+  const exp = fnBody(src, 'function exportDecisions() {');
+  const hold = exp.indexOf('S.held = C.holdAfterExport(S.held, changedCount(), S.demo);');
+  assert.ok(hold > 0 && hold < exp.indexOf('S.base = S.state.map('));
+  assert.match(src, /const unsaved = \(\) => \(S\.sha \? C\.unsavedWork\(changedCount\(\), S\.demo, S\.held\) : null\);/);
+  assert.match(src, /const mustAsk = \(\) => unsaved\(\) !== null;/);
+  // Every replacement and closing the tab ask through mustAsk. Only a confirmed replacement clears the hold.
+  const open = fnBody(src, 'async function openSheet(');
+  assert.ok(open.indexOf('if (mustAsk() && !confirm(lossText()') < open.indexOf('held: false'));
+  const dec = fnBody(src, 'async function openDecisions(file) {');
+  assert.ok(dec.indexOf('if (S.sel && !confirm(') < dec.indexOf('S.held = false;'));
+  assert.ok(dec.indexOf('if (!S.sel && mustAsk() && !confirm(') < dec.indexOf('S.held = false;'));
+  assert.match(src, /window\.addEventListener\('beforeunload', \(e\) => \{ if \(mustAsk\(\)\) \{/);
+  assert.equal((src.match(/S\.held = /g) || []).length, 2, 'set on export, cleared on confirmed restore');
+  assert.match(src, /cannot tell whether the file was saved/);
+  // The file formats are unchanged. Decisions never carry the hold.
+  const doc = C.buildDecisions(C.validateCull(C.buildSelection([chosen('a.jpg')]).manifest).stacks, [{ chosen: 'a.jpg', picked: true, pinned: false, second: false }], 'f'.repeat(64), false, null, true);
+  assert.deepEqual(Object.keys(doc), ['format', 'version', 'manifest_sha256', 'demo', 'exported_at', 'decisions']);
+});
+
+/* Runs the page's own exportDecisions, change count, loss text and close
+   guard against stand-ins for the DOM, so the export transition is checked as
+   written, not as described. */
+function exportHarness(S) {
+  const src = ui();
+  const cut = (from, to) => {
+    const at = src.indexOf(from);
+    assert.ok(at >= 0, from);
+    const end = src.indexOf(to, at);
+    assert.ok(end > at, to);
+    return src.slice(at, end);
+  };
+  const close = /window\.addEventListener\('beforeunload', (\(e\) => \{[\s\S]*?\} \})\);/.exec(src);
+  assert.ok(close, 'the close guard is found');
+  const code = [
+    cut('const same = ', '\n'),
+    cut('const changedCount = ', '\n'),
+    cut('const unsaved = ', '\n  /* A pick outside'),
+    fnBody(src, 'function exportDecisions() {') + '\n  }',
+    'globalThis.page = { exportDecisions, unsaved, mustAsk, lossText, changedCount, onClose: ' + close[1] + ' };',
+  ].join('\n');
+  const io = { downloads: [], said: [], errors: [] };
+  const box = vm.createContext({
+    crypto: globalThis.crypto, TextEncoder, Blob, S,
+    MAX_DECISIONS: Infinity,
+    URL: { createObjectURL: () => 'blob:invented', revokeObjectURL() {} },
+    document: { body: { append() {} } },
+    h: (tag, props) => ({ click: () => io.downloads.push(props.download), remove() {} }),
+    setTimeout() {}, renderCards() {}, clearError() {},
+    showError: (m) => io.errors.push(m),
+    announce: (m) => io.said.push(m),
+  });
+  vm.runInContext(coreSrc, box);
+  box.C = box.FdxCore;
+  vm.runInContext(code, box);
+  return { page: box.page, io, C: box.C };
+}
+
+test('every opened sheet stays guarded after an export, a repeated export and new edits', () => {
+  const sha = 'c'.repeat(64);
+  const fresh = (stacks, cull, sel, isDemo) => {
+    const state = C.initialState(stacks, Boolean(cull)).map((st) => plain(st));
+    return { stacks, cull, sel, demo: isDemo, sha, state, base: state.map((st) => ({ ...st })), baseNote: 'No changes', held: false };
+  };
+  const shortlist = C.validateShortlist(demo());
+  const manifest = C.validateCull(C.demoCull());
+  const photos = C.validateCull(C.buildSelection([chosen('a.jpg'), chosen('b.png'), chosen('c.JPG')]).manifest);
+  const modes = [
+    ['JSON shortlist', () => fresh(shortlist, null, null, false)],
+    ['JSON cull manifest', () => fresh(manifest.stacks, manifest, null, false)],
+    ['photo sheet from disk', () => fresh(photos.stacks, photos, { files: new Map(), index: null, key: null }, false)],
+  ];
+  const closing = (page) => {
+    const e = { prevented: false, returnValue: undefined, preventDefault() { this.prevented = true; } };
+    page.onClose(e);
+    return e.prevented;
+  };
+  const flip = (S, i) => { S.state[i] = { ...S.state[i], picked: !S.state[i].picked }; };
+
+  for (const [label, make] of modes) {
+    const S = make();
+    const { page, io } = exportHarness(S);
+    // Exporting an untouched sheet adds no question.
+    page.exportDecisions();
+    assert.equal(S.held, false, label);
+    assert.equal(page.unsaved(), null, label);
+    assert.equal(closing(page), false, label);
+    // An edit asks as ordinary unexported work.
+    flip(S, 0);
+    assert.equal(page.unsaved(), 'changes', label);
+    assert.equal(page.lossText(), 'Your changes are not exported.', label);
+    // The export transition. Changes stop counting but the sheet stays guarded.
+    page.exportDecisions();
+    assert.equal(page.changedCount(), 0, label);
+    assert.equal(S.held, true, label);
+    assert.equal(page.unsaved(), 'download', label);
+    assert.equal(page.mustAsk(), true, label);
+    assert.match(page.lossText(), /only offered as a download and this page cannot tell whether the file was saved/, label);
+    assert.equal(closing(page), true, label + ': closing still warns');
+    assert.match(io.said.at(-1), /still asks before this sheet or its decisions are replaced/, label);
+    // A repeated export without new edits does not clear the hold. The first save may have been cancelled.
+    page.exportDecisions();
+    assert.equal(S.held, true, label + ': repeated export');
+    assert.equal(page.unsaved(), 'download', label + ': repeated export');
+    assert.equal(closing(page), true, label + ': repeated export');
+    // New edits on top of a held export name both losses.
+    flip(S, 0);
+    assert.equal(page.unsaved(), 'changes', label);
+    assert.match(page.lossText(), /^Your changes are not exported\. Earlier changes were only offered as a download/, label);
+    page.exportDecisions();
+    assert.equal(S.held, true, label);
+    assert.equal(page.unsaved(), 'download', label);
+    assert.equal(io.downloads.length, 4, label + ': every export started a download');
+    assert.deepEqual(io.errors, [], label);
+    // The page's own confirmed replacements are the only places that clear it. Simulate one.
+    S.held = false;
+    assert.equal(page.unsaved(), null, label);
+    assert.equal(closing(page), false, label);
+  }
+
+  // The disposable demos, shortlist and whole shoot, never hold or ask.
+  for (const S of [fresh(shortlist, null, null, true), fresh(manifest.stacks, manifest, null, true)]) {
+    const { page } = exportHarness(S);
+    flip(S, 0);
+    assert.equal(page.unsaved(), null);
+    page.exportDecisions();
+    page.exportDecisions();
+    assert.equal(S.held, false);
+    assert.equal(closing(page), false);
+  }
+
+  // Nothing open asks nothing.
+  const empty = { stacks: [], cull: null, sel: null, demo: false, sha: '', state: [], base: [], held: false };
+  assert.equal(exportHarness(empty).page.unsaved(), null);
+
+  // The pure rule behind the transition.
+  assert.equal(C.holdAfterExport(false, 0, false), false);
+  assert.equal(C.holdAfterExport(false, 2, false), true);
+  assert.equal(C.holdAfterExport(true, 0, false), true, 'a repeated export keeps the hold');
+  assert.equal(C.holdAfterExport(true, 3, true), false, 'the demo never holds');
+});
+
+test('group kinds read from a file use own labels only', () => {
+  const src = ui();
+  assert.match(src, /const KIND = Object\.assign\(Object\.create\(null\), \{ burst: 'Burst', raw_jpeg: 'RAW \+ JPEG' \}\);/);
+});
+
+test('a late preview pick only attaches to the sheet it was opened for', () => {
+  const pick = C.previewPick();
+  assert.equal(pick.take(1), false, 'nothing armed attaches nothing');
+  pick.arm(1);
+  assert.equal(pick.take(1), true, 'same sheet attaches');
+  assert.equal(pick.take(1), false, 'one press, one attach');
+  // Pressed on a shortlist, then a photo sheet (or any other sheet) opened before the files came back.
+  pick.arm(1);
+  assert.equal(pick.take(2), false);
+  assert.equal(pick.take(1), false, 'a refused pick stays spent');
+  // A new sheet disarms outright, even if the counter were reused.
+  pick.arm(3);
+  pick.disarm();
+  assert.equal(pick.take(3), false);
+  // A cancelled pick takes nothing. The next press arms again and works.
+  pick.arm(4);
+  pick.arm(4);
+  assert.equal(pick.take(4), true);
+  pick.arm(0);
+  assert.equal(pick.take(0), true, 'sheet 0 is a real sheet, not "unarmed"');
+  // Wiring. Both buttons arm with the current sheet. The input's change takes before attaching.
+  const src = ui();
+  assert.match(src, /const pickPreviews = \(\) => \{ PICK\.arm\(T\.sheet\); \$\('#preview-input'\)\.click\(\); \};/);
+  assert.match(src, /\$\('#attach-previews'\)\.addEventListener\('click', pickPreviews\);/);
+  assert.match(src, /\$\('#attach-inline'\)\.addEventListener\('click', pickPreviews\);/);
+  assert.match(src, /pickFile\(\$\('#preview-input'\), takePreviews\);/);
+  assert.doesNotMatch(src, /pickFile\(\$\('#preview-input'\), attachPreviews\)/);
+  const take = src.slice(src.indexOf('const takePreviews = '), src.indexOf('$(\'#attach-previews\').addEventListener'));
+  assert.ok(take.indexOf('PICK.take(T.sheet)') < take.indexOf('attachPreviews(files)'));
+  // Cancelling returns before the handler, so it neither attaches nor reports a stale pick.
+  const pf = fnBody(src, 'function pickFile(input, handler) {');
+  assert.ok(pf.indexOf('if (!files.length) return;') < pf.indexOf('await handler(files)'));
+  // Opening any sheet disarms right after the sheet counter moves.
+  const open = fnBody(src, 'async function openSheet(');
+  assert.ok(open.indexOf('T.sheet++;') < open.indexOf('PICK.disarm();'));
+  // attachPreviews refuses a photo sheet itself, before any state changes.
+  const attach = fnBody(src, 'async function attachPreviews(list) {');
+  assert.match(attach, /if \(!S\.sha \|\| S\.demo \|\| S\.sel\) return;/);
+  assert.ok(attach.indexOf('S.sel) return;') < attach.indexOf('++T.previews'));
+  // Drops skip the picker and keep their own photo-sheet refusal.
+  const drop = fnBody(src, 'async function onDrop(e) {');
+  assert.ok(drop.indexOf("drop.kind === 'previews' && S.sel") < drop.indexOf('await attachPreviews(pictures)'));
+});
+
+// A stand-in for mounted images. Each lives in a frame box. Refilling a box unmounts its images.
+function mounted(...frames) {
+  const boxes = frames.map(([src, alt]) => ({ src, alt, filled: 0 }));
+  const images = () => boxes.filter((b) => !b.filled).map((b) => ({ getAttribute: (k) => (k === 'src' ? b.src : null), closest: (s) => (s === '.frame' ? b : null) }));
+  return { boxes, images };
+}
+
+test('a broken address is refused everywhere it is mounted, once, and newer addresses stay', () => {
+  // Photo sheet: one decoded photo on its card and in the larger view, and another photo elsewhere.
+  const page = mounted(['blob:a1', false], ['blob:a1', false], ['blob:b', false]);
+  const previews = new Map([['a.jpg', { status: 'shown', url: 'blob:a1' }], ['b.jpg', { status: 'shown', url: 'blob:b' }]]);
+  const revoked = [];
+  let draws = 0;
+  // What the page's error handler does, in order: guard, release once, record, refuse every mounted copy.
+  const onError = (id, url) => {
+    const next = C.brokenPreview(previews, id, url);
+    if (!next) return 0;
+    revoked.push(url);
+    previews.set(id, next);
+    return C.refuseMounted(page.images(), url, (box) => { box.filled++; draws++; });
+  };
+  assert.equal(onError('a.jpg', 'blob:a1'), 2, 'card and larger view both turn refused');
+  assert.deepEqual(page.boxes.map((b) => b.filled), [1, 1, 0], 'the other photo is untouched');
+  // The second image fires its own error too. It changes nothing more.
+  assert.equal(onError('a.jpg', 'blob:a1'), 0);
+  assert.deepEqual(revoked, ['blob:a1'], 'revoked exactly once');
+  assert.equal(draws, 2, 'no repeated drawing');
+  assert.equal(previews.get('a.jpg').status, 'undecodable');
+  // A newer address for the same name is kept when an older image fails late.
+  const swap = mounted(['blob:old', false], ['blob:new', false]);
+  const p2 = new Map([['a.jpg', { status: 'shown', url: 'blob:new' }]]);
+  assert.equal(C.brokenPreview(p2, 'a.jpg', 'blob:old'), null);
+  assert.equal(C.refuseMounted(swap.images(), 'blob:new', (box) => { box.filled++; }), 1);
+  assert.deepEqual(swap.boxes.map((b) => b.filled), [0, 1]);
+  assert.equal(C.refuseMounted(swap.images(), undefined, () => assert.fail('no address, no change')), 0);
+  // JSON sheet: a JPEG address shown on its own alternate tile, as a RAW's labelled proxy and in the larger view.
+  const sheet = mounted(['blob:jpg', true], ['blob:jpg', false], ['blob:jpg', false], ['blob:helper', false]);
+  const sizes = [];
+  assert.equal(C.refuseMounted(sheet.images(), 'blob:jpg', (box) => { box.filled++; sizes.push(!box.alt); }), 3);
+  assert.deepEqual(sizes, [false, true, true], 'small tiles stay small, large frames keep their reason');
+  assert.equal(sheet.boxes[3].filled, 0, 'a RAW helper preview with its own address stays');
+  // Wiring. The page queries every mounted frame image and sizes each refused box by where it is.
+  const broken = fnBody(ui(), 'function broken(id, big, url) {');
+  assert.ok(broken.indexOf('if (!next) return;') < broken.indexOf('C.refuseMounted('));
+  assert.match(broken, /C\.refuseMounted\(document\.querySelectorAll\('\.frame img'\), url, /);
+  assert.match(broken, /box === own \? big : !box\.closest\('\.alt'\)/);
+  assert.doesNotMatch(broken, /render(All|Cards|Cull|Viewer)\(/, 'no redraw from an error');
+  assert.equal((broken.match(/URL\.revokeObjectURL\(/g) || []).length, 1);
+});

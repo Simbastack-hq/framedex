@@ -2,7 +2,7 @@
 
 Experimental prototype for [issue #33](https://github.com/Simbastack-hq/framedex/issues/33). It is not part of a tagged release and its decisions format may change.
 
-`tools/contact-sheet.html` is one self-contained page for reviewing a single shortlist from [`fdx-selects`](selects.md), or a whole shoot from the experimental [`fdx-cull` manifest](cull.md). Open it in a browser straight from disk. It needs no server, no install and no network. It makes no requests, keeps nothing in browser storage and never scans a folder.
+`tools/contact-sheet.html` is one self-contained page for reviewing a single shortlist from [`fdx-selects`](selects.md), a whole shoot from the experimental [`fdx-cull` manifest](cull.md), or JPEG and PNG files you choose straight from disk, see [Reviewing photos straight from disk](#reviewing-photos-straight-from-disk). Open it in a browser straight from disk. It needs no server, no install and no network. It makes no requests, keeps nothing in browser storage and never scans a folder.
 
 The page is built like a comparison tool for photographs. The frames are the page. Everything else waits until you ask for it.
 
@@ -14,6 +14,8 @@ The page is built like a comparison tool for photographs. The frames are the pag
 4. Pick, unpick, pin and swap frames. The top bar counts changes not yet exported and each changed card carries an orange dot.
 5. Choose **Export decisions** to start a download of your choices as a separate JSON file. The button turns solid when there is something to export. Check that the file arrived and keep it. The page keeps no copy.
 6. Later, open the same shortlist and choose **Menu** then **Open decisions…** to carry on.
+
+Without any JSON, choose **Review photos…** above the demo, or **Menu** then **Review photos…**, and pick JPEG or PNG files. See [Reviewing photos straight from disk](#reviewing-photos-straight-from-disk).
 
 **Menu** then **Show the demo shoot** brings the whole-shoot demo back at any time. **Show the shortlist demo** opens the earlier shortlist demo, unchanged, so decisions exported from it still open.
 
@@ -36,6 +38,32 @@ A manifest from `python -m framedex.cull` puts every reviewable photo stack of a
 - **See the 5 left out** opens Sheet details at a list of those rows by file name and reason, 200 at a time. It is hidden when nothing is left out. Folders are left out of the list.
 
 A manifest may hold up to 12,000 stacks, 100,000 gap rows and 60 MB. A shortlist keeps its 2,000 item and 25 MB limits. Either is refused when its largest possible decisions export would pass 52 MB. Split a larger shoot into smaller manifests.
+
+## Reviewing photos straight from disk
+
+**Review photos…** above the demo, or **Menu** then **Review photos…**, opens the browser's file picker for JPEG and PNG files. The files you choose become a photo sheet with no JSON. Dropping JPEG or PNG files on the demo does the same. Nothing is uploaded, ranked or changed.
+
+- Each chosen JPEG or PNG is one stack without alternates, in code unit order of its file name, so upper case names come before lower case ones. Nothing is suggested, rated or picked. The sheet opens on All. Suggested is hidden and V skips it. Second look, Picked, Hide picked, pins, undo, paging, keys and the larger view work as for a whole shoot. A pick is never called Rescued.
+- The top bar names the sheet like "1,240 photos from disk". A line above the frames reads "Only the files you chose, in name order. This page cannot see the folder. Nothing is ranked." Each card reads "From disk · 4.8 MB" where a whole shoot shows its rating and time.
+- Every chosen file is on the sheet or left out with a reason. The coverage line says, for example, "1,236 of 1,240 chosen files are on this sheet", and **See the 4 left out** lists the rest by full name, as plain text:
+  - `name_repeated`. Two or more chosen names are the same in another case or Unicode form, such as `IMG_1.JPG` and `img_1.jpg`, an `é` stored as one or two code points, `ß`, `ẞ` and `ss`, or fullwidth letters and ligatures. Every copy is left out, so the page never picks one for you. The match is deliberately broad, so two different files can be left out together.
+  - `raw_not_decoded`. A camera RAW. It is never decoded here.
+  - `not_jpeg_or_png`. Any other file, including HEIC and TIFF. Only `.jpg`, `.jpeg` and `.png` count, in any case.
+  - `name_not_usable`. A name with a slash or backslash, an empty name or one longer than 4,096 characters. A name that cannot be shown reads as its place in name order, like `#3`.
+- When you choose the files the page reads only names, sizes and dates. It reads a photo's bytes only while its card is on the current page or it is in the larger view, the larger view's photo first. One queue serves every page, so at most four files are read or decoded at once, even when you turn pages quickly. A check already running keeps its place until it settles, because a browser cannot stop a decode, and its result is then dropped. A file shows only when it is at most 80 MB, starts with real JPEG or PNG bytes matching its extension and decodes in the browser. Until then its frame reads "…". A file that fails shows REFUSED. Turning the page releases the image addresses of photos that left, skips checks still waiting for them and releases what running ones made. Closing the larger view releases its photo too, even when the view behind it is empty. Opening another sheet does the same for every photo. A late error from an image that was already replaced never changes the newer one.
+- Attach previews and Clear previews are off. Pictures dropped on a photo sheet are refused with "This sheet holds the files you chose. Export, then choose Review photos to start again." Choosing Review photos again replaces the sheet and asks first when there are changes not exported or an export is still guarded. A refused choice leaves the open sheet as it was and cancels any other sheet still loading.
+- The page never opens a folder, lists a directory or asks for folder access. It sees only the files you pick or drop.
+- Up to 12,000 photos and 100,000 chosen files at a time.
+
+Inside the page a photo sheet is an ordinary `fdx-cull` version 1 manifest with no suggestions. Its items are unrated with the evidence `chosen from disk` and the size in bytes, its left-out files are its gaps and `summary.source` is `file-selection`. The summary also lists the name, size and date of every chosen file, left-out ones included. Nothing is written to disk.
+
+### Carrying on later
+
+Export decisions writes version 2 decisions as for any whole shoot and the page says "To carry on, choose the same files, then Open decisions." The page cannot see whether the download was saved or cancelled, so an exported photo sheet stays guarded like any other sheet, see [Decisions file](#decisions-file). Restoring decisions on a photo sheet always asks, guarded or not. The fingerprint covers the name, size and last modified date of every chosen file, in any order, left-out files included. Decisions open only after you choose exactly the same set again. Even then the page asks before it restores anything, because equal names, sizes and dates cannot prove that the files hold the same pictures. Check them by eye.
+
+Anything else is refused whole and nothing is applied. The page never narrows the sheet to the files that still match. The message gives counts, never names, for example "12 of the 300 photos these decisions name are not among the chosen files", "The chosen files hold 3 photos these decisions do not name" or "The photo names match, but a file size or date differs, or the files left out are not the same." A copy or sync that changes a file's date is enough to refuse.
+
+A folder preparer that writes this manifest shape with full paths, capture times and RAW + JPEG pairs is future work. Photo sheet decisions bind to bare file names and will not carry over to it.
 
 ## The demo shoot
 
@@ -114,7 +142,7 @@ Every suggestion of a shortlist starts picked. A whole shoot starts with nothing
 
 The top bar holds only what a review needs all the time. That is the name of the open sheet, the count of changes not exported, Undo, Export decisions and Menu.
 
-**Menu** holds the rest. Open shortlist or manifest, Show the demo shoot, Show the shortlist demo, Attach previews, Clear previews, Open decisions, Frame size and Sheet details and keys. Frame size sets how many cards fit across. Small shows more frames, Large shows two across on a laptop.
+**Menu** holds the rest. Review photos, Open shortlist or manifest, Show the demo shoot, Show the shortlist demo, Attach previews, Clear previews, Open decisions, Frame size and Sheet details and keys. Frame size sets how many cards fit across. Small shows more frames, Large shows two across on a laptop.
 
 **Sheet details and keys** opens a panel with three parts. The first is where the sheet came from, how many photos and clips were suggested and requested, the filters, what was left out and the shortlist fingerprint. For a whole shoot it gives the stacks, frames, suggestions, earlier rejects, submitted records, the rows left out by reason and file name, and the manifest fingerprint. The second is the list of keys. The third explains how the page works.
 
@@ -144,6 +172,15 @@ A whole shoot exports version 2, named like `framedex-cull-decisions-1a2b3c4d5e6
 
 The page cannot tell whether the download finished or whether you cancelled a save dialog. Once the download starts the top bar reads "Download started · keep the file" and changes no longer count as not exported. Check that the file arrived before closing the page.
 
+Because a save may have been cancelled, every opened sheet, shortlist, manifest or photo sheet, stays guarded once it is exported with changes:
+
+- Opening another sheet, dropping one, choosing Review photos again or opening decisions asks first, saying the changes were only offered as a download. Cancelling the question keeps the sheet and its guard.
+- Exporting again does not lift the guard, even with no new changes, because the earlier download may never have arrived. New changes on top of a guarded export ask about both.
+- The guard lifts only when you confirm a replacement: opening another sheet or restoring decisions after the question.
+- Exporting a sheet without changes adds no question. The two demos never ask.
+
+Closing or reloading the tab asks the browser to warn, but that warning is the browser's own. Its wording cannot say why, and a browser may skip it, for example when you never clicked or typed on the page, and phone browsers often do. A crash, a killed browser or a closed window can lose the page without any question. The page keeps nothing in browser storage, so nothing comes back after a reload. The only safe copy is a decisions file you have checked.
+
 Every accepted shortlist fits that 52 MB limit. On opening, the page measures the largest export the shortlist allows, with every stack choosing its longest file name and both the original and the chosen id written out. A shortlist whose export could exceed the limit is refused with a request to split the shoot. Ordinary shortlists stay far below it.
 
 ## Previews
@@ -166,6 +203,10 @@ A preview is a file name suggestion, not proof of identity. Matching by name can
 A preview is shown whole inside a 3:2 box. A vertical frame keeps its shape and leaves dark space at the sides.
 
 Image addresses for previews exist only while a name has exactly one chosen file. They are released when a name becomes ambiguous, when a file fails to decode, on Clear previews and when another shortlist opens. If you open another shortlist, clear previews or attach more files while earlier files are still being checked, the earlier result is dropped and never shown on the new sheet.
+
+**Attach previews…** remembers the sheet it was pressed on. If another sheet opens before the chosen files come back, for example a shortlist that finished loading or a photo sheet, nothing is attached and the page says so. Cancelling the file picker changes nothing. A photo sheet never takes previews, whichever way they arrive. Dropped previews keep their own checks.
+
+A preview that decoded can still fail to draw later, for example when its file moves. Every frame drawn from that image turns refused together: the card, the larger view, a small tile in the stack and a RAW's JPEG proxy. A frame already showing a newer file with the same name keeps it.
 
 ### RAW + JPEG proxies
 
@@ -223,6 +264,8 @@ The page builds every element with text nodes and never inserts markup from the 
 - A whole shoot is ordered by recorded time text as written. Times in different formats or zones do not interleave correctly. Untimed stacks are never placed by guess.
 - Checking thousands of attached previews runs one file at a time and can take a while. Only 60 cards are drawn at once.
 - The view switch, pager and keys of a whole shoot are checked in a real browser, not in the Node tests.
+- Photo sheets take JPEG and PNG only. No RAW decoding, no suggestions or model calls and no folder reading. Their names, sizes and dates are the whole match for reopening decisions. One earlier browser run at phone width, before the latest fixes, covered choosing three files, saving, restoring in reverse order and refusing a missing file. Drops, paging, the larger view, cancelled confirms, the shared check queue and the download guard are covered by Node tests only, not yet in a browser.
+- The download guard runs the page's own export and close handler in Node with stand-ins for the browser. No real save dialog, cancelled save or tab close has been tried in a browser, and whether a browser shows its close warning is up to the browser. Phones are untested: a phone picker that renames files or stamps dates at pick time would make every reopen refuse. Memory use with many large photos on one page is unmeasured.
 - Metadata only. Ranking and descriptions come from `fdx-selects`. Nothing here judges composition.
 - Previews are JPEG and PNG only. No video, HEIC, TIFF or Apple Photos previews. A RAW is never decoded. It shows only through its own helper preview file or its paired JPEG, each labelled in amber.
 - Previews match by exact file name, not by folder or content. A match does not prove the file is the frame the record describes.
@@ -240,7 +283,9 @@ These selectors are kept stable for browser checks.
 
 | Selector | What it is |
 |---|---|
-| `#shortlist-input`, `#decisions-input`, `#preview-input` | The three hidden file inputs |
+| `#shortlist-input`, `#decisions-input`, `#preview-input`, `#photos-input` | The four hidden file inputs |
+| `#welcome-photos`, `#open-photos` | Review photos, above the demo and in the menu |
+| `#selection-note` | The line above the frames of a photo sheet |
 | `#error` | The refusal message |
 | `#export-decisions`, `#undo` | Always visible in the top bar |
 | `#menu-button`, `#menu-panel` | The menu and its panel |
@@ -263,4 +308,4 @@ These selectors are kept stable for browser checks.
 
 ## Tests
 
-`tests/contact_sheet.test.mjs` checks validation, best effort summaries, fingerprints, decisions, the export size limit, preview matching including name collisions, RAW + JPEG proxy rules, RAW helper previews and their clashes, the release of newly ambiguous previews before any check, the preview counts, mixed drops, the demo fixtures and their place in the synthetic print, the sizing of the larger view, the stable hooks and the absence of network or storage calls with Node built-ins only. For a whole shoot it checks coverage, the four views and their order, earlier culls, stepping when a stack leaves a view, version 2 decisions in both directions, a 12,000 stack manifest in shuffled order and that older shortlists and their decisions still open. It also compiles the page script without running it. The async loading guards, the layout, paging and the keyboard handling live in the page script and are checked in a real browser, not in these tests. Run it with `node --test tests/contact_sheet.test.mjs`. Python users can skip it.
+`tests/contact_sheet.test.mjs` checks validation, best effort summaries, fingerprints, decisions, the export size limit, preview matching including name collisions, RAW + JPEG proxy rules, RAW helper previews and their clashes, the release of newly ambiguous previews before any check, the preview counts, mixed drops, the demo fixtures and their place in the synthetic print, the sizing of the larger view, the stable hooks and the absence of network or storage calls with Node built-ins only. For a whole shoot it checks coverage, the four views and their order, earlier culls, stepping when a stack leaves a view, version 2 decisions in both directions, a 12,000 stack manifest in shuffled order and that older shortlists and their decisions still open. For photo sheets it checks the manifest built from chosen files, every left-out reason including case and Unicode repeats, both limits, the fingerprint over name, size and date, the strict reopen and its count-only refusals, the page plan that releases addresses, and the bounded file checks with a page turn in the middle, using invented names and stand-ins for files. For a shortlist, a manifest and a photo sheet it runs the page's own export with stand-ins for the browser and checks that an export with changes keeps the sheet guarded, that a repeated export keeps the guard, that the close handler still warns and that the demos never ask. It also compiles the page script without running it. The async loading guards, the layout, paging and the keyboard handling live in the page script and are checked in a real browser, not in these tests. Run it with `node --test tests/contact_sheet.test.mjs`. Python users can skip it.

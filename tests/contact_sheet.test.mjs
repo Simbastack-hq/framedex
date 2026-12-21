@@ -1608,3 +1608,149 @@ test('a broken address is refused everywhere it is mounted, once, and newer addr
   assert.doesNotMatch(broken, /render(All|Cards|Cull|Viewer)\(/, 'no redraw from an error');
   assert.equal((broken.match(/URL\.revokeObjectURL\(/g) || []).length, 1);
 });
+
+/* Runs the page's own attachPreviews, Clear previews and image error handler
+   against stand-ins for the DOM, with decodes held open, so the order of a
+   display error and a running attach is checked as written. */
+function attachHarness(stacks) {
+  const src = ui();
+  const from = src.indexOf('  function resetPreviews(');
+  const to = src.indexOf('  /* Photo sheet only.', from);
+  assert.ok(from > 0 && to > from);
+  const code = src.slice(from, to) + fnBody(src, 'function broken(id, big, url) {') + '\n  }\n'
+    + 'globalThis.page = { attachPreviews, clearPreviews, broken };';
+  const io = { revoked: [], said: [], gates: new Map(), made: 0 };
+  const note = { textContent: '', hidden: true };
+  const boxes = [];
+  const S = { sha: 'x', demo: false, sel: null, stacks, heldOut: [], files: [], previews: C.matchPreviews(stacks, []).byId, urls: new Set() };
+  const box = vm.createContext({
+    S, T: { previews: 0 }, STALE: 'stale', MAX_PREVIEW: Infinity,
+    URL: { createObjectURL: (f) => 'blob:' + f.name + ':' + ++io.made, revokeObjectURL: (u) => io.revoked.push(u) },
+    Image: class { set src(u) { this.u = u; } get naturalWidth() { return 1; } decode() { return new Promise((ok) => io.gates.set(this.u, ok)); } },
+    $: (sel) => { assert.equal(sel, '#preview-note'); return note; },
+    document: { querySelectorAll: () => boxes.filter((b) => !b.filled).map((b) => b.img) },
+    offlineBox: () => 'refused', renderCards() {}, clearError() {},
+    announce: (m) => io.said.push(m),
+  });
+  vm.runInContext(coreSrc, box);
+  box.C = box.FdxCore;
+  vm.runInContext(code, box);
+  // A mounted frame drawing url. Refilling it unmounts its image.
+  const mount = (url, alt) => {
+    const b = { filled: 0, classList: { remove() {} }, replaceChildren() { b.filled++; }, closest: (s) => (s === '.alt' && alt ? b : null) };
+    b.img = { getAttribute: (k) => (k === 'src' ? url : null), closest: (s) => (s === '.frame' ? b : null) };
+    boxes.push(b);
+    return b;
+  };
+  const fail = (id, b, big) => box.page.broken(id, big, b.img.getAttribute('src'))({ target: b.img });
+  const settle = () => new Promise((r) => setImmediate(r));
+  return { page: box.page, S, io, note, mount, fail, settle };
+}
+// A JPEG stand-in for a chosen file. Identity is the object, as in the page.
+const jpeg = (name) => ({ name, size: 10, lastModified: 1, slice: () => ({ arrayBuffer: async () => new Uint8Array([0xff, 0xd8, 0xff, 0xe0]).buffer }) });
+
+test('a preview refused while another file is checked stays refused and is released once', async () => {
+  const D = '/demo/serengeti-2024-08/', A = D + 'IMG_0601.JPG', B = D + 'IMG_0734.JPG';
+  const h = attachHarness(C.validateShortlist(demo()));
+  // A is attached and shown.
+  const first = h.page.attachPreviews([jpeg('IMG_0601.JPG')]);
+  await h.settle();
+  h.io.gates.get('blob:IMG_0601.JPG:1')(true);
+  await first;
+  const u1 = h.S.previews.get(A).url;
+  assert.equal(u1, 'blob:IMG_0601.JPG:1');
+  assert.match(h.note.textContent, /^1 preview shown by file name/);
+  // A on its card and in the larger view.
+  const card = h.mount(u1, false), big = h.mount(u1, false);
+  // B is attached. A carries over as shown while B's decode is held open.
+  const second = h.page.attachPreviews([jpeg('IMG_0734.JPG')]);
+  await h.settle();
+  assert.equal(h.S.previews.get(A).url, u1, 'A carried over');
+  assert.equal(h.S.previews.get(B).status, 'matched');
+  const gateB = h.io.gates.get('blob:IMG_0734.JPG:2');
+  assert.ok(gateB, 'B is being decoded');
+  // A fails to draw during the wait. Both mounted frames turn refused and the count drops at once.
+  h.fail(A, card, false);
+  assert.equal(h.S.previews.get(A).status, 'undecodable');
+  assert.deepEqual([card.filled, big.filled], [1, 1]);
+  assert.match(h.note.textContent, /^0 previews shown by file name · 1 still being checked/);
+  assert.match(h.note.textContent, / · 1 refused/);
+  h.fail(A, big, true); // the larger view's own late error changes nothing more
+  assert.deepEqual([card.filled, big.filled], [1, 1]);
+  assert.deepEqual(h.io.revoked, [], 'a JSON sheet keeps the address until the attach settles');
+  // B decodes. The attach ends without restoring A.
+  gateB(true);
+  await second;
+  assert.equal(h.S.previews.get(A).status, 'undecodable', 'A is not resurrected');
+  assert.equal(h.S.previews.get(A).url, undefined);
+  assert.equal(h.S.previews.get(B).status, 'shown');
+  const t = C.tallyPreviews(h.S.previews);
+  assert.deepEqual([t.shown, t.refused, t.checking], [1, 1, 0]);
+  assert.match(h.note.textContent, /^1 preview shown by file name/);
+  assert.match(h.note.textContent, / · 1 refused/);
+  assert.doesNotMatch(h.note.textContent, /being checked/);
+  assert.equal(h.io.said.at(-1), h.note.textContent);
+  assert.deepEqual(h.io.revoked, [u1], 'the refused address is released once');
+  assert.deepEqual([...h.S.urls], ['blob:IMG_0734.JPG:2']);
+  // Records keep the shortlist's order.
+  assert.deepEqual([...h.S.previews.keys()], [...C.matchPreviews(C.validateShortlist(demo()), []).byId.keys()]);
+  // A last late error from the old address changes nothing and releases nothing again.
+  const before = h.note.textContent;
+  h.fail(A, h.mount(u1, false), false);
+  assert.equal(h.note.textContent, before);
+  assert.deepEqual(h.io.revoked, [u1]);
+});
+
+test('a refusal during an attach that goes stale or replaces the name is neither restored nor leaked', async () => {
+  const D = '/demo/serengeti-2024-08/', A = D + 'IMG_0601.JPG', B = D + 'IMG_0734.JPG';
+  const shownA = async () => {
+    const h = attachHarness(C.validateShortlist(demo()));
+    const p = h.page.attachPreviews([jpeg('IMG_0601.JPG')]);
+    await h.settle();
+    h.io.gates.get('blob:IMG_0601.JPG:1')(true);
+    await p;
+    return h;
+  };
+  // Stale: Clear previews lands while B is decoded, after A was refused.
+  let h = await shownA();
+  let card = h.mount('blob:IMG_0601.JPG:1', false);
+  let run = h.page.attachPreviews([jpeg('IMG_0734.JPG')]);
+  await h.settle();
+  h.fail(A, card, false);
+  h.page.clearPreviews();
+  h.io.gates.get('blob:IMG_0734.JPG:2')(true);
+  await run;
+  assert.equal(h.S.previews.get(A).status, 'offline');
+  assert.equal(h.S.previews.get(B).status, 'offline');
+  assert.equal(h.S.urls.size, 0);
+  assert.deepEqual(h.io.revoked.slice().sort(), ['blob:IMG_0601.JPG:1', 'blob:IMG_0734.JPG:2'], 'each address released once');
+  assert.equal(h.io.said.at(-1), 'stale');
+  assert.equal(h.note.textContent, 'Previews cleared. Attach previews to choose files again.');
+  // Same name again: A turns ambiguous and its address goes before the wait. A late error from it is ignored.
+  h = await shownA();
+  card = h.mount('blob:IMG_0601.JPG:1', false);
+  run = h.page.attachPreviews([jpeg('IMG_0601.JPG'), jpeg('IMG_0734.JPG')]);
+  await h.settle();
+  assert.equal(h.S.previews.get(A).status, 'file-ambiguous');
+  assert.deepEqual(h.io.revoked, ['blob:IMG_0601.JPG:1']);
+  const during = h.note.textContent;
+  h.fail(A, card, false);
+  assert.equal(card.filled, 0, 'a stale address redraws nothing');
+  assert.equal(h.note.textContent, during);
+  h.io.gates.get('blob:IMG_0734.JPG:2')(true);
+  await run;
+  assert.equal(h.S.previews.get(A).status, 'file-ambiguous');
+  assert.equal(h.S.previews.get(B).status, 'shown');
+  assert.deepEqual(h.io.revoked, ['blob:IMG_0601.JPG:1'], 'released once');
+  assert.deepEqual([...h.S.urls], ['blob:IMG_0734.JPG:2']);
+});
+
+test('settling an attach keeps current records and order, overlaying only checked ids', () => {
+  const current = new Map([['a', { status: 'undecodable' }], ['b', { status: 'matched' }], ['c', { status: 'offline' }]]);
+  const snapshot = JSON.stringify([...current]);
+  const next = C.settlePreviews(current, new Map([['b', { status: 'shown', url: 'blob:b' }]]));
+  assert.deepEqual(plain([...next]), [['a', { status: 'undecodable' }], ['b', { status: 'shown', url: 'blob:b' }], ['c', { status: 'offline' }]]);
+  assert.equal(JSON.stringify([...current]), snapshot, 'the current map is only read');
+  assert.equal(C.previewNote({ shown: 1, rawPreviews: 0, proxies: 0, offline: 2, shared: 0, ambiguous: 0, refused: 1, checking: 0 }, 1),
+    '1 preview shown by file name · 2 still offline · 1 refused · 1 chosen file name matched nothing.');
+});

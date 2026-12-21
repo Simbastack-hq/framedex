@@ -208,9 +208,12 @@ def prepare(doc: Any) -> dict[str, Any]:
         )
     suggested: list[str] = manifest["suggested"]
     if len(suggested) != budget:
+        # Counts only. A group gives at most one leader, and model culls are
+        # never suggested, so either can leave fewer leaders than the budget.
         raise TrialError(
-            f"only {len(suggested)} frame(s) can be suggested without a model "
-            "cull, fewer than input.budget"
+            f"only {len(suggested)} leader(s) can be suggested, fewer than "
+            f"input.budget of {budget}; each group gives at most one leader and "
+            "model culls can leave fewer"
         )
     # Highest first, ties by ID: a stable reverse sort over ID-sorted keys. No
     # score is negated, since Decimal negation rounds to context precision.

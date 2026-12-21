@@ -44,7 +44,7 @@ The output holds the budget, the sorted pool and the two lists.
 - a field is outside the allowlist, or a value is missing, malformed, not finite or negative
 - an ID repeats, a score is missing, or a score names an ID that is not a record
 - a group has no primary or more than one
-- the budget is larger than the pool, or the records cannot fill it with suggestions (too many model culls)
+- the budget is larger than the pool, or the records cannot fill it with suggestions. A group contributes at most one eligible leader, its alternates stay stacked under it, and model culls are never suggested, so grouping alone or culls can leave fewer leaders than the budget. A three-frame group of one primary and two alternates with no model ratings gives one leader and fails at budget 2. The error gives the counts only.
 - `framedex.cull` would leave a record out of the sheet, for example more than 200 alternates stacked under one group primary. The limit counts stacked alternates, not group members. A member the model rated `cull` while the primary is not a model cull is shown as its own stack and does not count, so a 202-frame group of one primary, 200 alternates and one such reject fits. Without that reject, a 202nd frame fails.
 
 Error messages identify a field, a location or a count. They never echo arbitrary input. The only names they repeat are the expected `format` and the fixed field names of this format, such as the editorial fields above.
@@ -145,5 +145,6 @@ The report from `score`:
 - Sharpness must be measured on every frame. The tool trusts the numbers it is given.
 - The scores count overlap with one editor's picks on one shoot. They are not a claim about photo quality, taste or which list is better in general. A small pool gives noisy rates.
 - Scene coverage depends on how you drew the scenes. Frames left out of every scene never count.
+- The budget counts leaders in the suggested list. Alternates stay stacked behind their leader on the contact sheet, so a reviewer who opens a stack to look at extra alternates can review more frames than the comparison budget. Count only the listed frames, or record extra alternates separately, to keep the two lists on equal terms.
 - Review time and swaps are not measured here. Record them separately during the review on the contact sheet.
 - `framedex.cull` itself is unchanged. Outside this tool it still reads editor ratings as before.

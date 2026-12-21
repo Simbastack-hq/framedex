@@ -455,7 +455,34 @@ def test_budget_larger_than_pool() -> None:
 def test_budget_the_model_cannot_fill() -> None:
     # Four stacks are not culled: the f01+f02 burst, f03, f05, f06. f04 is.
     assert len(ct.prepare(trial(budget=4))["suggested"]) == 4
-    fails("only 4 frame\\(s\\) can be suggested", ct.prepare, trial(budget=5))
+    msg = fails(
+        "only 4 leader\\(s\\) can be suggested, fewer than input.budget of 5",
+        ct.prepare,
+        trial(budget=5),
+    )
+    assert "at most one leader" in msg and "model culls can leave fewer" in msg
+
+
+def test_grouped_only_shortfall_without_ratings(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # One primary + two alternates, no model ratings: grouping alone gives one
+    # leader, so budget 2 cannot be filled though no frame is a model cull.
+    records = _big_group(2)
+    assert len(records) == 3 and not any("model_rating" in r for r in records)
+    sharp = {r["id"]: 1 for r in records}
+    doc = trial(records=records, sharpness=sharp, budget=2)
+    msg = fails("only 1 leader\\(s\\) can be suggested", ct.prepare, doc)
+    assert "of 2" in msg and "at most one leader" in msg
+    code, out, err = run_cli(monkeypatch, capsys, json.dumps(doc), "prepare")
+    assert code == 2 and out == ""
+    # The whole stderr is fixed text plus counts: no record or group name.
+    assert err == (
+        "cull_trial: error: only 1 leader(s) can be suggested, fewer than "
+        "input.budget of 2; each group gives at most one leader and model "
+        "culls can leave fewer\n"
+    )
+    assert "a000" not in err and "a001" not in err
 
 
 @pytest.mark.parametrize(

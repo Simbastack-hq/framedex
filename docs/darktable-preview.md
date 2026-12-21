@@ -6,6 +6,8 @@ Experimental and unreleased. Run it from source. The output may change.
 
 It is a second look, not an edit. Nothing is attached to the RAW, no setting is saved, and the tool makes no claim that either render looks better.
 
+It renders the file in the collection folder as that file is when you run the command. It does not read or authenticate the collection's report (`framedex-collection.json`), and it does not prove that the file still matches the original it was copied from after the handoff. If anything may have touched the folder since step 3, check it against the report first.
+
 ## Usage
 
 ```sh
@@ -26,6 +28,8 @@ python -m framedex.darktable_preview \
 - `--plus-one-ev`: also render the frame with one exposure step of +1.0 EV, in a fresh process.
 
 It writes `neutral.png` and, with `--plus-one-ev`, `plus1ev.png`. Each fits inside 450 × 450 pixels. Open them next to the RAW in any viewer.
+
+The output folder is created with mode `0700` and each PNG with mode `0600`. Your umask can only remove bits from these, so group and others never get access, whatever the umask. The modes are set at creation only; the tool never changes them later, and anything that copies the files elsewhere (a sync tool, a backup) applies its own permissions.
 
 No third-party Python package is needed beyond the repository's base install.
 
@@ -53,7 +57,13 @@ What these checks cannot do: they cannot prove that `darktable-mcp` and `darktab
 
 ### How darktable is run
 
-The working setup reported so far is the official darktable 5.8.0 Linux package, started through two private launchers called `darktable-mcp` and `darktable-cli`. Each launcher supplies the package's own library path itself and then starts the packaged program, because the tool passes no library path in the replaced environment. Every check above applies to the launchers you name, not to the packaged binaries or libraries they point at: keep those where only you or root can write.
+The only setup tested so far:
+
+- The official darktable 5.8.0 Linux x86_64 AppImage, extracted to a folder (not mounted, and the AppImage file itself never run).
+- Two private launchers named `darktable-mcp` and `darktable-cli` in one folder. Each only sets the packaged library and data paths, then execs the unmodified packaged binary with all of its arguments. They add, drop and rewrite nothing else. They are needed because the tool passes no library path in the replaced environment.
+- The first line of `darktable-cli --version` was exactly `darktable 5.8.0`, both when the packaged binary was run directly and when run through its launcher.
+
+Every check above applies to the launchers you name, not to the packaged binaries or libraries they point at: keep those where only you or root can write.
 
 `darktable-mcp` always gets these arguments. `--read-only`, `--core`, `--library :memory:` and `--conf write_sidecar_files=never` are mandatory: the tool refuses to start darktable if any of them is missing, or if a second `--library` or `write_sidecar_files` setting would override them.
 
@@ -66,17 +76,18 @@ The tool then talks to the MCP server as newline-delimited JSON-RPC on stdin and
 
 The tool never calls `tools/list` and draws no conclusion from it. On the tested 5.8.0, `tools/list` still advertises tools that write even with `--read-only`, so the advertised tools say nothing about what the flags allow. The safety rests on the mandatory flags, the in-memory library, the private folders, the disposable copy and the single fixed `render` call, not on what the server lists.
 
-The answer must contain exactly one `image/png` item. Its base64 data is decoded and checked as a complete PNG: valid chunk checksums, header first, end marker last, and a size within 450 × 450. Pixels are not decoded.
+The answer must contain exactly one `image/png` item, at most 4 MiB once decoded. Its base64 data is decoded and checked for PNG structure only: the PNG signature; a valid checksum on every chunk; the 13-byte header chunk first and only once, with a width and height from 1 to 450; at most one palette chunk, before the image data; one unbroken run of image-data chunks holding some data; no unknown critical chunk; and the end marker last, with nothing after it. Pixels are not decompressed or decoded, so a PNG that passes can still fail to open or show the wrong picture. The checks catch truncation and corruption, not a well-formed image of something else.
 
 When the program is not darktable's MCP server, or speaks a different protocol, the run fails with a timeout, a malformed-response error or the `initialize` check and writes nothing. `darktable-cli` is never used to render, and there is no fallback to any other renderer.
 
 ### AppImage caveat
 
-An AppImage is a single file, so on its own it cannot be the `darktable-mcp` and `darktable-cli` pair, and launchers wrapping an AppImage have not been tested with this tool. The replaced environment is the likely obstacle: it carries only `PATH=/usr/bin:/bin` and the private folders, so a launcher cannot count on variables your desktop session or the AppImage runtime would normally provide, such as `APPDIR`, `APPIMAGE` or a library path. Mounting the image also needs FUSE and its helper on `/usr/bin` or `/bin`. Any of these can make the version check or `initialize` fail; the run then stops and writes nothing. If you try it, have each launcher set everything it needs itself. The process-group kill at the end also stops the AppImage mount helper.
+The tested setup uses the AppImage's extracted contents through launchers (see [How darktable is run](#how-darktable-is-run)). Running the AppImage file itself, or launchers that run it or mount it, is untested. An AppImage is a single file, so on its own it cannot be the `darktable-mcp` and `darktable-cli` pair. The replaced environment is the likely obstacle: it carries only `PATH=/usr/bin:/bin` and the private folders, so a launcher cannot count on variables your desktop session or the AppImage runtime would normally provide, such as `APPDIR`, `APPIMAGE` or a library path. Mounting the image also needs FUSE and its helper on `/usr/bin` or `/bin`. Any of these can make the version check or `initialize` fail; the run then stops and writes nothing. If you try it, have each launcher set everything it needs itself. The process-group kill at the end should also stop a mount helper started inside the group, but that has not been tested.
 
 ## Isolation and privacy
 
-- The RAW is read once, with links refused, and copied into a new scratch folder in the system temporary folder as `frame.<ext>`. The copy is alone there: no XMP, no sibling file, not the original name.
+- The RAW is read once and copied into a new scratch folder in the system temporary folder as `frame.<ext>`. It is opened with links refused and without blocking, so a pipe or device swapped in after the checks cannot hang the open, and is then refused because it is not the file that was checked. The copy is alone there: no XMP, no sibling file, not the original name.
+- The scratch folder and every private folder inside it are created with mode `0700` (owner only; the umask can only narrow it). The copy is created `0600`, then set to exactly `0400` (read-only, owner only) before darktable sees it.
 - darktable only ever gets the scratch copy's path. The original path and name are never on its command line, in its environment or in its messages.
 - Each darktable process, the `darktable-cli --version` check included, gets its own empty config, cache, home, runtime and temporary folders inside the scratch folder. Each `darktable-mcp` process also gets an in-memory library and `write_sidecar_files=never`. Your darktable library, settings and styles are never opened.
 - `darktable-cli` runs before the RAW is copied, so the scratch folder holds no copy while it runs, and it gets no path except its own folders.
@@ -114,17 +125,17 @@ There is no cap on the number of files darktable writes into its scratch folders
 - The scratch folder, holding the version check's folders, the copy and darktable's config and cache, is deleted when the run ends, whether it succeeded, failed or was interrupted with Ctrl-C.
 - Each darktable process group, the version check's included, is always killed before the tool moves on. After a successful render the process first gets 5 seconds to exit after its stdin is closed. This also stops helpers it started, such as an AppImage mount.
 - Outputs are written only after both renders and every check passed. Each file is created new and never replaces an existing one. If writing fails, the files and the output folder this run created are removed.
-- The output folder holds private pictures. Delete it when you are done.
+- The output folder holds private pictures (owner-only modes, see [Usage](#usage)). Delete it when you are done.
 
 Exit code 0 means every requested file was written. Code 1 means darktable failed, misbehaved, did not identify as `darktable-mcp`, or the collection changed, and nothing was written. A version check that fails, times out or exits non-zero is also code 1, before the RAW is copied. Code 2 means the run was refused before the RAW was copied: a check on the paths, the flags or the frame failed, or `darktable-cli` reported something other than a stable 5.8.x.
 
 ## Limits
 
-- The tool does not read the collection's mapping file and cannot prove the folder came from step 3. You name the folder and the frame.
+- The tool does not read or authenticate the collection's report and cannot prove the folder came from step 3, or that the frame still matches its original after the handoff. It renders the file as it is when requested. You name the folder and the frame.
 - The executable and frame checks happen just before use. A file swapped in that instant could still be used. Run it on folders and executables you control.
 - The version gate trusts what `darktable-cli` prints. It cannot prove the two files are one build, that the launchers start the binaries you expect, or that the packaged libraries are untouched. See [Version gate](#version-gate).
 - Only stable 5.8.x is accepted. A newer darktable is refused until its arguments and MCP answers have been checked and the pattern in the module is widened.
-- POSIX only. It relies on process groups and resource limits. The official 5.8.0 Linux package on x86_64, through two private launchers, is the only reported working setup. AppImages (see [AppImage caveat](#appimage-caveat)), macOS, Windows, other darktable versions and builds, GPUs and camera models are untested.
+- POSIX only. It relies on process groups and resource limits. The only tested setup is the official 5.8.0 Linux x86_64 AppImage, extracted, through two private launchers (see [How darktable is run](#how-darktable-is-run)). Running the AppImage file itself (see [AppImage caveat](#appimage-caveat)), macOS, Windows, other darktable versions and builds, GPUs and camera models are untested.
 - `RLIMIT_AS` caps address space, not resident memory. Some builds may reserve more than 8 GiB of address space and fail to start; lower or raise the constant after measuring on your machine.
 - On a slow machine a large RAW may need more than 180 seconds and will be refused.
 - The +1 EV step depends on darktable's exposure module. darktable may apply its own default modules to an empty stack; "neutral" means no edits from this tool, not an unprocessed image.

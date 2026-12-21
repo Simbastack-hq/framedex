@@ -927,9 +927,14 @@ def plan(
 
 
 def _copy_verified(
-    src_dir: int, dst_dir: int, p: Pick, created: list[tuple[str, int, int]]
+    src_dir: int,
+    dst_dir: int,
+    p: Pick,
+    created: list[tuple[str, int, int]],
+    opened: dict[str, os.stat_result],
 ) -> None:
-    """Copy one RAW into the new folder, hashing what was copied."""
+    """Copy one RAW into the new folder, hashing what was copied. Records the
+    identity of the source file actually read in opened."""
     try:
         expect = os.stat(p.name, dir_fd=src_dir, follow_symlinks=False)
     except OSError as e:
@@ -962,8 +967,38 @@ def _copy_verified(
             raise Refused(
                 f"{_display(p.name)} does not match its bound hash. Nothing was kept"
             )
+        opened[p.name] = before
     finally:
         os.close(sfd)
+
+
+def _recheck_source(
+    src_dir: int,
+    source: str,
+    real: str,
+    picks: list[Pick],
+    opened: dict[str, os.stat_result],
+) -> None:
+    """Refuse when, since the export opened them, the source folder was
+    replaced or a picked name became ambiguous or names another file than
+    the one copied."""
+    again, _ = source_folders(source)
+    try:
+        same_dir = again == real and os.path.samestat(os.fstat(src_dir), os.stat(real))
+    except OSError:
+        same_dir = False
+    if not same_dir:
+        raise Refused("the source folder changed during the export. Nothing was kept")
+    folder = Folder.scan(src_dir)
+    for p in picks:
+        problem = folder.problem(p.name)
+        if problem is None and not _same(folder.entries[p.name], opened[p.name]):
+            problem = "names another file than the one copied"
+        if problem:
+            raise Refused(
+                f"{_display(p.name)} changed during the export ({problem}). "
+                "Nothing was kept"
+            )
 
 
 def _cleanup(dst_dir: int, created: list[tuple[str, int, int]]) -> bool:
@@ -1008,6 +1043,7 @@ def export(result: Plan, source: str, out: str, max_bytes: int) -> dict[str, Any
             ) from e
         raise
     created: list[tuple[str, int, int]] = []
+    opened: dict[str, os.stat_result] = {}
     src_dir = dst_dir = -1
     try:
         nofollow = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
@@ -1018,10 +1054,11 @@ def export(result: Plan, source: str, out: str, max_bytes: int) -> dict[str, Any
         created.append((MARKER_NAME, *_write_new(dst_dir, MARKER_NAME, MARKER_DATA)))
         src_dir = _open_dir(real)
         for p in result.picks:
-            _copy_verified(src_dir, dst_dir, p, created)
+            _copy_verified(src_dir, dst_dir, p, created, opened)
             xmp = p.name + ".xmp"
             created.append((xmp, *_write_new(dst_dir, xmp, PICK_XMP)))
         created.append((REPORT_NAME, *_write_new(dst_dir, REPORT_NAME, report)))
+        _recheck_source(src_dir, source, real, result.picks, opened)
         os.unlink(MARKER_NAME, dir_fd=dst_dir)
         os.fsync(dst_dir)
     except BaseException as e:

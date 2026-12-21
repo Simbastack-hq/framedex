@@ -60,7 +60,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from framedex.images import RAW_EXTENSIONS
+from framedex.darktable import RAW_EXTENSIONS
 
 # darktable-mcp arguments, as run with the official 5.8.0 Linux package.
 # {config} and {cache} are replaced with private scratch folders.
@@ -235,7 +235,11 @@ def check_output(output: Path, collection: Path, *engines: Path) -> Path:
         raise UsageError("the output already exists. Choose a new folder")
     if _inside(parent, collection):
         raise UsageError("the output folder must be outside the collection folder")
-    if any(_inside(engine, collection) for engine in engines):
+    try:  # a linked parent may lead into the collection: check real ancestry too
+        resolved = [engine.resolve(strict=True) for engine in engines]
+    except (OSError, RuntimeError) as e:
+        raise UsageError("the darktable executables could not be resolved") from e
+    if any(_inside(engine, collection) for engine in (*engines, *resolved)):
         raise UsageError("the darktable executables must be outside the collection")
     return target
 
@@ -264,7 +268,7 @@ def copy_frame(raw: Path, before: os.stat_result, dest: Path) -> None:
     """Copy raw to dest (new file, read-only). Fails if raw is no longer the
     file that was checked, or changes while it is copied."""
     try:
-        src = os.open(raw, os.O_RDONLY | os.O_NOFOLLOW)
+        src = os.open(raw, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as e:
         raise RenderError("the frame could not be opened") from e
     try:
@@ -290,11 +294,15 @@ def copy_frame(raw: Path, before: os.stat_result, dest: Path) -> None:
 
 
 def check_png(data: bytes) -> None:
-    """A complete PNG with valid chunk checksums, IHDR first, IEND last, and
-    a size within RENDER_SIZE. Pixels are not decoded."""
+    """A complete PNG with valid chunk checksums, IHDR first and once, at most
+    one PLTE before the IDATs, consecutive IDATs with some data, IEND last, no
+    unknown critical chunk, and a size within RENDER_SIZE. Pixels are not
+    decoded."""
     if len(data) > MAX_PNG_BYTES or not data.startswith(PNG_SIGNATURE):
         raise RenderError("darktable did not return a valid PNG")
     pos, first, ended = len(PNG_SIGNATURE), True, False
+    idat = 0  # 0 before the IDAT run, 1 inside it, 2 after it
+    palette, pixels = False, False
     while pos < len(data) and not ended:
         if pos + 12 > len(data):
             raise RenderError("darktable returned a truncated PNG")
@@ -314,10 +322,26 @@ def check_png(data: bytes) -> None:
             if not (1 <= width <= RENDER_SIZE and 1 <= height <= RENDER_SIZE):
                 raise RenderError("darktable returned a PNG of unexpected size")
             first = False
+        elif kind == b"IHDR" or (
+            kind[:1].isupper() and kind not in (b"PLTE", b"IDAT", b"IEND")
+        ):
+            raise RenderError("darktable returned a PNG with invalid chunks")
+        if kind == b"IDAT":
+            if idat == 2:
+                raise RenderError("darktable returned a PNG with invalid chunks")
+            idat, pixels = 1, pixels or length > 0
+        elif idat == 1:
+            idat = 2
+        if kind == b"PLTE":
+            if palette or idat:
+                raise RenderError("darktable returned a PNG with invalid chunks")
+            palette = True
         ended = kind == b"IEND"
         pos = crc_end
     if not ended or pos != len(data):
         raise RenderError("darktable returned a truncated PNG")
+    if not pixels:
+        raise RenderError("darktable returned a PNG without image data")
 
 
 # ---------------------------------------------------------------------------
@@ -367,6 +391,8 @@ class _Reader:
             if self.total > MAX_STDOUT_BYTES:
                 raise RenderError("darktable sent too much output")
             self.buf += chunk
+        if nl > MAX_LINE_BYTES:  # the newline may arrive with an oversized part
+            raise RenderError("darktable sent an oversized response")
         line = bytes(self.buf[:nl])
         del self.buf[: nl + 1]
         return line
@@ -389,7 +415,8 @@ class _Reader:
                 raise RenderError("darktable sent a malformed response")
             if "id" not in msg and isinstance(msg.get("method"), str):
                 continue  # notification, e.g. logging
-            if msg.get("id") != want_id or "method" in msg:
+            got = msg.get("id")  # strict: true or 1.0 never match 1
+            if type(got) is not int or got != want_id or "method" in msg:
                 raise RenderError("darktable sent an unexpected message")
             if "error" in msg or not isinstance(msg.get("result"), dict):
                 raise RenderError("darktable reported an error")
@@ -477,18 +504,21 @@ def _spawn(
 
 def _stop(proc: subprocess.Popen[bytes], grace: float) -> None:
     """Close stdin, allow grace seconds to exit, then kill the whole process
-    group, so helpers it started (e.g. an AppImage mount) go too."""
-    if proc.stdin is not None:
+    group, so helpers it started (e.g. an AppImage mount) go too. Ctrl-C
+    during the grace wait still kills and reaps the group."""
+    try:
+        if proc.stdin is not None:
+            with contextlib.suppress(OSError):
+                proc.stdin.close()
+        if grace > 0:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(grace)
+    finally:
         with contextlib.suppress(OSError):
-            proc.stdin.close()
-    if grace > 0:
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            proc.wait(grace)
-    with contextlib.suppress(OSError):
-        os.killpg(proc.pid, signal.SIGKILL)
-    proc.wait()
-    if proc.stdout is not None:
-        proc.stdout.close()
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+        if proc.stdout is not None:
+            proc.stdout.close()
 
 
 def _read_to_end(fd: int, deadline: float, limit: int) -> bytes:

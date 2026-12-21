@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import stat
 import struct
+import subprocess
 import sys
 import time
 import zlib
@@ -25,11 +27,12 @@ RAW_BYTES = b"FAKE RAW BYTES, NOT AN IMAGE"
 FRAME = "IMG_0412.CR3"
 
 
-def make_png(width: int = 3, height: int = 2) -> bytes:
-    def chunk(kind: bytes, body: bytes) -> bytes:
-        crc = zlib.crc32(kind + body)
-        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", crc)
+def chunk(kind: bytes, body: bytes) -> bytes:
+    crc = zlib.crc32(kind + body)
+    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", crc)
 
+
+def make_png(width: int = 3, height: int = 2) -> bytes:
     ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
     rows = b"".join(b"\x00" + b"\x80" * (3 * width) for _ in range(min(height, 4)))
     return (
@@ -442,6 +445,23 @@ def test_refuses_existing_output(s: Setup) -> None:
     assert (s.output / "neutral.png").read_bytes() == b"keep me"
 
 
+def test_refuses_engine_reached_through_a_link_into_the_collection(s: Setup) -> None:
+    s.fake()
+    tools = s.collection / "tools"
+    tools.mkdir()
+    tools.chmod(0o755)
+    for exe in (s.engine, s.cli):
+        inside = tools / exe.name
+        inside.write_bytes(exe.read_bytes())
+        inside.chmod(0o755)
+    alias = s.tmp / "tools-link"
+    alias.symlink_to(tools)
+    mcp, cli = alias / "darktable-mcp", alias / "darktable-cli"
+    with pytest.raises(dp.UsageError, match="outside the collection"):
+        dp.make_preview(s.collection, FRAME, s.output, mcp, cli)
+    assert s.cli_records() == [] and s.engine_starts() == 0
+
+
 def test_refuses_output_inside_collection(s: Setup) -> None:
     s.fake()
     with pytest.raises(dp.UsageError, match="outside the collection"):
@@ -767,6 +787,59 @@ def test_timeout_kills_the_whole_process_group(s: Setup) -> None:
         assert _gone(rec["child"])
 
 
+def test_ctrl_c_during_shutdown_grace_still_kills_and_reaps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    proc = subprocess.Popen(
+        [sys.executable, "-I", "-c", "import time; time.sleep(60)"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        start_new_session=True,
+    )
+    real_wait = proc.wait
+
+    def wait(timeout: float | None = None) -> int:
+        if timeout is not None:
+            raise KeyboardInterrupt
+        return real_wait()
+
+    monkeypatch.setattr(proc, "wait", wait)
+    with pytest.raises(KeyboardInterrupt):
+        dp._stop(proc, dp.SHUTDOWN_SEC)
+    assert proc.returncode == -signal.SIGKILL
+    assert proc.stdout is not None and proc.stdout.closed
+
+
+def _respond(data: bytes) -> dict[str, Any]:
+    r, w = os.pipe()
+    os.write(w, data)
+    os.close(w)
+    reader = dp._Reader(r, time.monotonic() + 5)
+    try:
+        return reader.response(1)
+    finally:
+        reader.close()
+        os.close(r)
+
+
+def test_reader_accepts_an_integer_id() -> None:
+    assert _respond(b'{"jsonrpc":"2.0","id":1,"result":{"ok":1}}\n') == {"ok": 1}
+
+
+@pytest.mark.parametrize("rid", [b"true", b"1.0", b'"1"'])
+def test_reader_matches_ids_strictly(rid: bytes) -> None:
+    with pytest.raises(dp.RenderError, match="unexpected message"):
+        _respond(b'{"jsonrpc":"2.0","id":' + rid + b',"result":{}}\n')
+
+
+def test_reader_refuses_an_oversized_line_that_arrives_with_its_newline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(dp, "MAX_LINE_BYTES", 16)
+    with pytest.raises(dp.RenderError, match="oversized"):
+        _respond(b'{"jsonrpc":"2.0","id":1,"result":{}}\n')
+
+
 def test_scratch_is_removed_after_failure(s: Setup) -> None:
     s.fake("notpng")
     with pytest.raises(dp.RenderError):
@@ -780,8 +853,36 @@ def test_scratch_is_removed_after_failure(s: Setup) -> None:
 # ---------------------------------------------------------------------------
 
 
+IHDR = chunk(b"IHDR", struct.pack(">IIBBBBB", 3, 2, 8, 2, 0, 0, 0))
+IDAT = chunk(b"IDAT", zlib.compress(b"\x00" + b"\x80" * 9))
+IEND = chunk(b"IEND", b"")
+
+
+def png_of(*chunks: bytes) -> bytes:
+    return dp.PNG_SIGNATURE + b"".join(chunks)
+
+
 def test_check_png_accepts_a_complete_png() -> None:
     dp.check_png(make_png())
+    plte, text = chunk(b"PLTE", b"\x00" * 3), chunk(b"tEXt", b"k\x00v")
+    dp.check_png(png_of(IHDR, plte, chunk(b"IDAT", b""), IDAT, text, IEND))
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        png_of(IHDR, IEND),  # no IDAT
+        png_of(IHDR, chunk(b"IDAT", b""), IEND),  # only an empty IDAT
+        png_of(IHDR, IDAT, chunk(b"tEXt", b"k\x00v"), IDAT, IEND),  # split IDATs
+        png_of(IHDR, IDAT, chunk(b"PLTE", b"\x00" * 3), IEND),  # PLTE after IDAT
+        png_of(IHDR, chunk(b"PLTE", b"\x00" * 3) * 2, IDAT, IEND),  # two PLTEs
+        png_of(IHDR, IHDR, IDAT, IEND),  # second IHDR
+        png_of(IHDR, chunk(b"QQQQ", b""), IDAT, IEND),  # unknown critical chunk
+    ],
+)
+def test_check_png_refuses_bad_chunk_structure(data: bytes) -> None:
+    with pytest.raises(dp.RenderError):
+        dp.check_png(data)
 
 
 @pytest.mark.parametrize(

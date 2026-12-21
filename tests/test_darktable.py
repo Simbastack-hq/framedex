@@ -821,6 +821,79 @@ def test_copy_never_writes_past_the_bound_size_when_the_source_grows(
     assert not (tmp_path / "dt").exists()
 
 
+def test_export_refuses_a_case_twin_added_after_the_plan(
+    bound_shoot: tuple[Path, dict[str, Any]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    src, bound = bound_shoot
+    twin: str = os.path.join(str(src), "img_0412.cr3")
+    if os.path.exists(twin):
+        pytest.skip("this file system folds case")
+    burst: str = leader(bound, "IMG_0412.CR3")
+    dec: dict[str, Any] = decide(bound, {burst: burst})
+    result: darktable.Plan = darktable.plan(
+        bound, dec, raw(dec), str(src), verify_bytes=False
+    )
+    before: dict[str, tuple[bytes, int]] = tree(src)
+    out: Path = tmp_path / "dt"
+    real: Any = darktable._copy_verified
+    peak: list[int] = [0]
+
+    def copy_then_add_twin(*args: Any) -> None:
+        real(*args)
+        peak[0] = max(peak[0], _folder_bytes(out))
+        fd: int = os.open(twin, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.close(fd)
+
+    monkeypatch.setattr(darktable, "_copy_verified", copy_then_add_twin)
+    refusal: str = r"changed during the export \(ambiguous.*removed"
+    with pytest.raises(Refused, match=refusal):
+        darktable.export(result, str(src), str(out), 10**9)
+    assert not out.exists()
+    assert 0 < peak[0] <= result.total_bytes
+    os.unlink(twin)
+    assert tree(src) == before  # the originals were only read
+
+
+def test_export_refuses_a_source_name_replaced_while_it_is_copied(
+    bound_shoot: tuple[Path, dict[str, Any]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    src, bound = bound_shoot
+    burst: str = leader(bound, "IMG_0412.CR3")
+    dec: dict[str, Any] = decide(bound, {burst: burst})
+    result: darktable.Plan = darktable.plan(
+        bound, dec, raw(dec), str(src), verify_bytes=False
+    )
+    target: str = os.path.join(str(src), "IMG_0412.CR3")
+    stand_in: str = os.path.join(str(tmp_path), "stand-in")
+    fd: int = os.open(stand_in, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    assert os.write(fd, FILES["IMG_0412.CR3"]) == len(FILES["IMG_0412.CR3"])
+    os.close(fd)
+    ino: int = os.stat(target).st_ino
+    real_read: Any = os.read
+    swapped: list[bool] = []
+
+    def read_and_swap(rfd: int, n: int) -> bytes:
+        data: bytes = real_read(rfd, n)
+        if not swapped and os.fstat(rfd).st_ino == ino:
+            os.rename(stand_in, target)  # same bytes, another file, mid-copy
+            swapped.append(True)
+        return data
+
+    monkeypatch.setattr(os, "read", read_and_swap)
+    out: Path = tmp_path / "dt"
+    refusal: str = r"changed during the export \(names another.*removed"
+    with pytest.raises(Refused, match=refusal):
+        darktable.export(result, str(src), str(out), 10**9)
+    assert swapped and not out.exists()
+    assert sorted(os.listdir(src)) == sorted(FILES)
+    for name, data in FILES.items():
+        assert (src / name).read_bytes() == data
+
+
 def _dotdot_after_link(tmp_path: Path, src: Path) -> Path:
     """tmp/a/link points into the card, so tmp/a/link/.. means the card to
     the kernel but tmp/a to anyone reading the path."""

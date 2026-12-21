@@ -1570,6 +1570,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     for (const u of release) { URL.revokeObjectURL(u); S.urls.delete(u); }
     S.previews = interim;
     noteUnused = unusedFiles;
+    if (!$('#preview-note').hidden) showTally(); // a visible count drops with the old preview, not after the wait
     renderCards();
     /* Only the ids being checked are collected. Every other record is read
        from S.previews at the end, so a display error during the wait stays. */

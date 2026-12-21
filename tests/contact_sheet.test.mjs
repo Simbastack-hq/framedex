@@ -1734,6 +1734,10 @@ test('a refusal during an attach that goes stale or replaces the name is neither
   assert.equal(h.S.previews.get(A).status, 'file-ambiguous');
   assert.deepEqual(h.io.revoked, ['blob:IMG_0601.JPG:1']);
   const during = h.note.textContent;
+  assert.equal(h.note.hidden, false, 'the note from the first attach is on screen');
+  assert.match(during, /^0 previews shown by file name/, 'the visible note drops A before the wait');
+  assert.match(during, / · 1 still being checked/);
+  assert.match(during, / · 1 with more than one chosen file, kept offline/);
   h.fail(A, card, false);
   assert.equal(card.filled, 0, 'a stale address redraws nothing');
   assert.equal(h.note.textContent, during);

@@ -304,6 +304,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     <p class="notice" id="attach-hint" hidden><span>Frames stay offline until you attach previews. Choose the JPEG or PNG files of this shoot. They are matched by file name and never leave this page.</span><button type="button" id="attach-inline">Attach previews…</button></p>
     <p class="notice" id="preview-note" hidden></p>
     <p class="notice" id="selection-note" hidden>Only the files you chose, in name order. This page cannot see the folder. Nothing is ranked.</p>
+    <p class="notice" id="shoot-note" hidden>Suggested is a first pass, ranked by this computer from small previews. It does not know your taste. Pick with the circle (X), compare larger with Enter, then check All, in file name order, for what it missed. Export decisions to keep your choices.</p>
     <div class="switch" id="switch" hidden>
       <div class="views" role="group" aria-label="Views of this shoot" id="views">
         <button type="button" data-view="suggested" title="The first pass, in suggestion order (V cycles views)">Suggested <span class="n" id="n-suggested"></span></button>
@@ -390,6 +391,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   </div>
 </dialog>
 
+<script type="application/json" id="fdx-shoot"></script>
 <script id="fdx-core">
 /* Pure logic, no DOM. tests/contact_sheet.test.mjs runs this block in Node. */
 (function (root) {
@@ -941,6 +943,21 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     return { manifest, onSheet, leftOut };
   }
 
+  /* The shoot that python -m framedex.shoot embeds in its own copy of this page:
+     a name, an ordinary fdx-cull manifest and the preview of every frame. A
+     preview is a bare name made from the frame number and its content hash, so
+     the data can never point outside the previews folder beside the page. */
+  function readShoot(data) {
+    if (!isObj(data) || typeof data.name !== 'string' || !isObj(data.previews)) fail('The embedded shoot is malformed.');
+    const previews = new Map();
+    for (const id of validateCull(data.manifest).stacks.flatMap((s) => members(s))) {
+      const file = Object.prototype.hasOwnProperty.call(data.previews, id) ? data.previews[id] : null;
+      if (typeof file !== 'string' || !/^f\d{4,6}-[0-9a-f]{12}$/.test(file)) fail('A frame of the embedded shoot has no usable preview.');
+      previews.set(id, { status: 'shown', url: 'previews/' + file + '.jpg' });
+    }
+    return { name: data.name, manifest: data.manifest, previews };
+  }
+
   /* Why decisions do not open on this photo sheet, in counts only, or null
      when the file is not whole-shoot decisions with another fingerprint, so
      parseDecisions gives its own reason. Nothing is narrowed or applied. */
@@ -1282,7 +1299,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     members, initialState, buildDecisions, serializeDecisions, decisionsCeiling, parseDecisions, chronoOrder, viewList, viewCounts, neighbour,
     heldOutIds, matchPreviews, carryPreviews, tallyPreviews, attachHint, emptyNote, classifyDrop, sniff, fitTiles, demoShortlist, demoCull, demoPlate,
     SELECTION, buildSelection, selectionMismatch, pagePlan, checkFiles, checkQueue, brokenPreview, settlePreviews, previewNote, unsavedWork, holdAfterExport, fileSize,
-    previewPick, refuseMounted,
+    previewPick, refuseMounted, readShoot,
   });
 })(globalThis);
 </script>
@@ -1303,7 +1320,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
      the stack order on screen, rebuilt on every sheet render. */
   const S = { stacks: [], heldOut: [], sha: '', demo: false, name: '', summary: null, state: [], base: [], baseNote: '', undo: [], files: [], previews: new Map(), urls: new Set(), art: new Map(), shared: new Set(), why: new Set(),
     cull: null, chrono: [], sug: new Set(), view: 'all', hidePicked: false, page: 0, list: [], gapShown: 0,
-    sel: null, held: false }; // sel is set on a photo sheet only: {files: id to File, index: id to stack, key: ids last checked}. held: see C.unsavedWork
+    sel: null, shoot: false, held: false }; // sel is set on a photo sheet only: {files: id to File, index: id to stack, key: ids last checked}. shoot: the embedded shoot is open. held: see C.unsavedWork
   const PAGE_CHECKS = 4; // photo sheet files read and decoded at once
   const CHECKS = C.checkQueue(PAGE_CHECKS); // one queue for every page turn and sheet, so the bound holds across them
   const V = { i: -1, anchor: 0 }; // stack shown in the larger view, or -1 when it is closed. anchor is its last place in the list
@@ -1428,7 +1445,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
      result is ready to apply, so edits made while it loaded are never lost
      without a question. A newer open supersedes this one. */
   const isCull = (data) => Boolean(data) && typeof data === 'object' && data.format === C.CULL;
-  async function openSheet(read, demo, name, quiet, sel) {
+  async function openSheet(read, demo, name, quiet, sel, shoot) {
     clearError();
     const t = ++T.open;
     let data, stacks, sha, cull = null;
@@ -1459,7 +1476,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
       shared: match.shared,
       cull, chrono: cull ? C.chronoOrder(stacks) : [], sug: new Set(cull ? cull.suggested : []),
       view: cull && !cull.suggested.length ? 'all' : 'suggested', hidePicked: false, page: 0, list: [], gapShown: GAP_STEP,
-      sel: sel || null, held: false,
+      sel: sel || null, shoot: Boolean(shoot), held: false,
     });
     S.base = S.state.map((st) => ({ ...st }));
     S.previews = match.byId;
@@ -1468,6 +1485,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
       S.sel.index = new Map(stacks.map((s, i) => [s.id, i]));
       S.previews = new Map(stacks.map((s) => [s.id, { status: 'matched' }]));
     }
+    if (shoot) S.previews = shoot.previews;
     S.art = demo ? new Map(Object.entries(C.demoPlate())) : new Map();
     renderAll();
     announce(S.sel ? 'Loaded ' + plural(stacks.length, 'photo', 'photos') + ' from disk, in name order. Nothing is ranked.'
@@ -1499,6 +1517,16 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     const photos = built.manifest.sheet.photos;
     const sel = { files: new Map(built.onSheet.map((k, n) => [photos[n].id, files[k]])), index: null, key: null };
     return openSheet(async () => built.manifest, false, plural(photos.length, 'photo', 'photos') + ' from disk', false, sel);
+  }
+
+  /* The shoot embedded by python -m framedex.shoot. Its previews sit beside the page. */
+  function openShoot(raw) {
+    let shoot;
+    try { shoot = C.readShoot(C.parseJson(raw)); } catch (e) {
+      renderAll();
+      return showError('Shoot refused. ' + e.message);
+    }
+    return openSheet(async () => shoot.manifest, false, shoot.name, true, null, shoot);
   }
 
   async function openDecisions(file) {
@@ -1558,6 +1586,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   async function attachPreviews(list) {
     clearError();
     if (!S.sha || S.demo || S.sel) return; // a photo sheet shows its own chosen files and never takes previews
+    if (S.shoot) return; // so does an embedded shoot
     const t = ++T.previews;
     S.files = S.files.concat([...list]);
     const files = S.files, made = [];
@@ -1789,7 +1818,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
           h('span', { class: 'proxy-tag', 'aria-hidden': 'true', title: 'Showing ' + p.rawPreview, text: big ? 'RAW preview · ' + p.rawPreview : 'RAW preview' }));
       }
     }
-    const own = picture(id, S.demo ? 'Synthetic demo frame ' + name + ', not a real photograph' : S.sel ? 'Chosen file ' + name : 'Chosen file named ' + name + ', matched by name only', big);
+    const own = picture(id, S.demo ? 'Synthetic demo frame ' + name + ', not a real photograph' : S.shoot ? 'Preview of ' + name : S.sel ? 'Chosen file ' + name : 'Chosen file named ' + name + ', matched by name only', big);
     if (own) return h('div', { class: 'frame' }, own);
     /* A RAW in an exact pair shows its JPEG, labelled as a proxy. The RAW id
        stays the chosen frame. Its rating and decision are untouched. */
@@ -1846,14 +1875,14 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
           cull && S.view !== 'suggested' && S.sug.has(i) ? h('span', { text: 'Suggested' }) : null,
           st.second ? h('span', { class: 'caution', text: 'Second look' }) : null,
           S.sel ? h('span', { text: 'From disk' })
-            : swapped ? h('span', { class: 'caution', text: 'Alternate, judge by eye' }) : h('span', { class: s.source === 'editor' ? 'by-editor' : null, text: ratingText(s) }),
+            : swapped ? h('span', { class: 'caution', text: 'Alternate, judge by eye' }) : h('span', { class: s.source === 'editor' ? 'by-editor' : null, text: S.shoot ? s.evidence[0] : ratingText(s) }),
           stacked ? h('span', { text: groupText(s, all.length) }) : null,
-          h('span', { text: S.sel ? sizeText(s) : s.time ? timeText(s.time) : 'Time unknown' })),
+          S.shoot ? null : h('span', { text: S.sel ? sizeText(s) : s.time ? timeText(s.time) : 'Time unknown' })),
         icon('more')),
       h('div', { class: 'why-body' },
         swapped ? h('p', { class: 'swap-note', text: 'Rating and text belong to the original pick ' + nameOf(s.id) + '. Judge this frame by eye.' }) : null,
         h('div', { class: 'desc' + (d.copied ? ' copied' : '') }, h('span', { class: 'lbl', text: d.label }), s.scene ? h('p', { text: s.scene }) : null),
-        h('div', {}, h('span', { class: 'lbl', text: S.sel ? 'About this file' : cull ? 'Evidence from the records' : 'Why it was suggested' }),
+        h('div', {}, h('span', { class: 'lbl', text: S.sel ? 'About this file' : S.shoot ? 'How it was ranked' : cull ? 'Evidence from the records' : 'Why it was suggested' }),
           h('ul', {}, s.evidence.length ? s.evidence.map((e) => h('li', { text: e })) : h('li', { text: 'No evidence recorded.' }))),
         s.time ? h('p', { class: 'fact', text: 'Recorded ' + s.time }) : null));
 
@@ -1984,8 +2013,8 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     $('#export-decisions').disabled = !open;
     $('#export-decisions').classList.toggle('primary', n > 0); // lights up only when there is something to export
     $('#open-decisions').disabled = !open;
-    $('#attach-previews').disabled = !open || S.demo || Boolean(S.sel);
-    $('#attach-previews').title = S.demo ? 'The demo uses its built-in synthetic print' : S.sel ? 'This sheet shows the files you chose' : '';
+    $('#attach-previews').disabled = !open || S.demo || Boolean(S.sel) || S.shoot;
+    $('#attach-previews').title = S.shoot ? 'This page already holds its previews' : S.demo ? 'The demo uses its built-in synthetic print' : S.sel ? 'This sheet shows the files you chose' : '';
     $('#clear-previews').disabled = !open || S.demo || Boolean(S.sel) || !S.files.length;
     const hint = open && !S.demo && !S.sel && !S.files.length ? C.attachHint(S.previews) : null;
     $('#attach-hint').hidden = !hint;
@@ -2020,7 +2049,8 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
         ? m.frames.toLocaleString('en') + ' of ' + total + ' chosen files ' + (m.frames === 1 ? 'is' : 'are') + ' on this sheet.'
         : 'All ' + total + ' chosen ' + (m.inputRecords === 1 ? 'file is' : 'files are') + ' on this sheet.';
     } else $('#coverage-text').textContent = m.gaps.length
-      ? m.frames.toLocaleString('en') + ' of ' + total + ' submitted records ' + (m.frames === 1 ? 'is' : 'are') + ' on this sheet.'
+      ? m.frames.toLocaleString('en') + ' of ' + total + (S.shoot ? ' items in the folder ' : ' submitted records ') + (m.frames === 1 ? 'is' : 'are') + ' on this sheet.'
+      : S.shoot ? 'Everything in the folder is on this sheet, ' + plural(m.frames, 'file', 'files') + '.'
       : 'All ' + total + ' submitted ' + (m.inputRecords === 1 ? 'record is' : 'records are') + ' on this sheet.';
     $('#show-gaps').textContent = 'See the ' + m.gaps.length.toLocaleString('en') + ' left out';
     $('#show-gaps').hidden = !m.gaps.length;
@@ -2067,9 +2097,9 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
       const m = S.cull;
       const alts = m.frames - m.stacks.length;
       add('Source', S.demo ? 'Built-in synthetic demo, not real media' : S.name || 'Opened manifest');
-      add('Kind', 'Whole-shoot cull manifest from python -m framedex.cull');
+      add('Kind', S.shoot ? 'One folder, prepared by python -m framedex.shoot' : 'Whole-shoot cull manifest from python -m framedex.cull');
       add('Stacks', plural(m.stacks.length, 'stack', 'stacks') + ' with ' + plural(alts, 'alternate', 'alternates') + ', ' + plural(m.frames, 'frame', 'frames') + ' in all');
-      add('Suggested', plural(m.suggested.length, 'stack', 'stacks') + ' from the metadata baseline');
+      add('Suggested', plural(m.suggested.length, 'stack', 'stacks') + (S.shoot ? ' from the preview ranking' : ' from the metadata baseline'));
       add('Earlier rejects', m.stacks.filter((s) => s.rating === 'cull').length + ' on the sheet as evidence. They can be picked');
       add('Left out', plural(m.gaps.length, 'submitted record', 'submitted records'));
       add('Submitted records', m.inputRecords.toLocaleString('en') + ', equal to the frames plus the rows not on the sheet');
@@ -2109,6 +2139,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     $('#sheet-name').textContent = !open || S.demo ? 'Contact sheet' : S.name || (cull ? 'Manifest' : 'Shortlist');
     $('#preview-note').hidden = true;
     $('#selection-note').hidden = !(open && S.sel);
+    $('#shoot-note').hidden = !(open && S.shoot);
     $('#sheet').classList.toggle('cull', cull);
     $('#switch').hidden = !cull;
     $('#coverage').hidden = !cull;
@@ -2175,7 +2206,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
     $('#v-title').textContent = nameOf(st.chosen);
     const cull = Boolean(S.cull), rescued = isRescued(i);
     const facts = S.sel ? ['From disk', sizeText(s)]
-      : [swapped ? 'Alternate, judge by eye' : ratingText(s), groupText(s, all.length), s.time ? timeText(s.time) : 'Time unknown'];
+      : [swapped ? 'Alternate, judge by eye' : S.shoot ? s.evidence[0] : ratingText(s), groupText(s, all.length), S.shoot ? null : s.time ? timeText(s.time) : 'Time unknown'];
     $('#v-meta').textContent = [S.demo ? 'Synthetic demo' : null, cull ? VIEW_NAME[S.view] : null,
       cull ? (rescued ? 'Rescued' : st.picked ? 'Picked' : null) : st.picked ? null : 'Unpicked', st.second ? 'Second look' : null,
       ...facts].filter(Boolean).join('  ·  ');
@@ -2334,6 +2365,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
       // Over the demo, pictures start a photo sheet with every dropped file, so the others are listed as left out.
       else if (drop.kind === 'previews' && !(S.sha && !S.demo)) await openPhotos(files);
       else if (drop.kind === 'previews' && S.sel) showError('This sheet holds the files you chose. Export, then choose Review photos to start again.');
+      else if (drop.kind === 'previews' && S.shoot) showError('This page already holds the previews of its shoot. Nothing was attached.');
       else if (drop.kind === 'previews') {
         await attachPreviews(pictures);
         if (drop.other) showError(drop.other + ' dropped file' + (drop.other === 1 ? ' was' : 's were') + ' not JPEG or PNG and ' + (drop.other === 1 ? 'was' : 'were') + ' skipped. Only JPEG and PNG previews attach.');
@@ -2404,8 +2436,11 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   window.addEventListener('beforeunload', (e) => { if (mustAsk()) { e.preventDefault(); e.returnValue = ''; } });
   /* The markup above already reads as the demo. Every visit starts on the
      synthetic demo, since the page stores nothing that could tell a first
-     visit from a later one. */
-  openDemo(true);
+     visit from a later one. A page made by python -m framedex.shoot carries
+     its own shoot and starts on that. */
+  const embedded = $('#fdx-shoot').textContent;
+  if (embedded) openShoot(embedded);
+  else openDemo(true);
 })();
 </script>
 </body>

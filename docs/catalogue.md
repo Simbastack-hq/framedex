@@ -1,0 +1,144 @@
+# Search a drive that is not plugged in
+
+Experimental and unreleased. Run it from source. The format may change.
+
+`python -m framedex.catalogue` copies the searchable text of your sidecars into one small file on your computer. You can then find a clip while its drive is in a drawer, and check later that the file on the reconnected drive is the one you found.
+
+The catalogue is disposable. The sidecars stay the record. Delete the file at any time and rebuild it from them. Nothing is catalogued until you name a folder.
+
+## Usage
+
+```sh
+# Create. --hash reads every original in full, so it is slow on a big drive.
+python -m framedex.catalogue refresh /Volumes/SSD-A --db ~/fdx-catalogue.db --label "SSD A" --hash
+
+# Search with the drive unplugged. Every term must match. Quote a phrase.
+python -m framedex.catalogue search elephant "river bank" --db ~/fdx-catalogue.db
+python -m framedex.catalogue search elephant splash --db ~/fdx-catalogue.db --timed-only
+
+# See drives, ids, counts and the size of the catalogue.
+python -m framedex.catalogue list --db ~/fdx-catalogue.db
+
+# Replace one drive's snapshot after indexing more clips.
+python -m framedex.catalogue refresh /Volumes/SSD-A --db ~/fdx-catalogue.db --drive d-0123456789ab
+
+# Check one result on the reconnected drive, wherever it is mounted now.
+python -m framedex.catalogue verify "/Volumes/SSD-A 1" --db ~/fdx-catalogue.db --drive d-0123456789ab --path 2024/clip.MOV
+
+# Remove one drive.
+python -m framedex.catalogue purge --db ~/fdx-catalogue.db --drive d-0123456789ab
+```
+
+Every command takes `--json`. `search` also takes `--drive`, `--rating` and `--limit`. Exit code 0 means done, and for `verify` only a verified original gives 0. Code 1 means `verify` did not verify it. Code 2 means the command was refused.
+
+## Drives
+
+A drive has a random id, made at the first refresh. The label is for people. It can change and two drives can share it. The id is stored only in the catalogue, never on the drive, so write it down if you want to keep it. After deleting the catalogue, `refresh --drive ID --label NAME` rebuilds under the same id.
+
+Always name the same folder of the drive. Paths are stored relative to it.
+
+- A refresh of a known drive is refused unless at least half of its old records are found again at the same path, with the same sidecar bytes or the same hashed original. This stops another disk with the same name from replacing it.
+- A new drive is refused when its records match a drive already catalogued.
+- `--confirm-identity` overrides both checks. Use it after re-indexing a whole drive, or for a real second copy.
+- A folder without usable sidecars is refused, so an empty mount point never clears a snapshot.
+
+## What a match means
+
+All terms were found in the text of one record. `match` says what is known about time.
+
+| match | Meaning |
+|---|---|
+| `timed` | Timed labels for every term overlap. The shared times are listed |
+| `no_shared_time` | Every term has timed labels, but none overlap. Do not read it as one event |
+| `time_unknown` | At least one term has no start and end. It is somewhere in the clip |
+| `still` | A photo, so there is no timeline |
+
+A description of a whole clip never proves a time. `selected_seconds` lists the frames the description was made from and is shown as that, not as a match time. A transcript block in a standard sidecar has a start in whole seconds and no recorded end, so it is shown as "from 65s, end unknown" and never counts as `timed`. `notable_timestamp` is a model's guess and is not used.
+
+A timed label says its text applies to that interval, no more. Labels that only touch do not overlap.
+
+Terms match from the start of a word, ignoring case. `eleph` finds `elephant`, `phant` does not. A term with letters outside ASCII matches anywhere. File paths are searched too.
+
+## What verify means
+
+| result | Meaning |
+|---|---|
+| `verified` | The SHA-256 equals the one recorded with `--hash` |
+| `different` | The size or the content differs |
+| `size_only` | The size matches but no hash was recorded. Not verified |
+| `unknown` | A file is there but neither size nor hash was recorded. Not verified |
+| `missing` | No file at that path |
+| `blocked` | A link, a folder or an unreadable entry is in the way |
+
+Search results also show the original's state at the last refresh.
+
+- `present`. The file was there with the size its sidecar records.
+- `size_unknown`. The file was there but the sidecar records no size.
+- `changed`. The size differs, so the sidecar describes an older version. No hash is recorded for it.
+- `missing` and `blocked`, as above.
+
+`same bytes` lists other catalogued files with an equal hash. A later refresh without `--hash` keeps a hash when the path and the sidecar are unchanged and the size does not contradict it.
+
+## What it reads
+
+Files ending in `.description.md` below the named folder, with YAML or JSON between the `---` lines. Hidden files and folders are ignored. Links are not followed.
+
+Only these fields are used: `relative_path`, `path`, `description`, `keywords`, `visual`, `speech`, `selected_seconds`, `duration_seconds`, `size_bytes`, `media_type`, `rating`, `user_rating` and the primary flag of `group`. From the body only the Description, Transcript and English translation sections are used.
+
+A JSON record with timed evidence looks like this.
+
+```
+---
+{
+  "relative_path": "2024/clip.MOV",
+  "duration_seconds": 90,
+  "size_bytes": 245678912,
+  "description": "An elephant walks to the river.",
+  "keywords": ["elephant", "river"],
+  "rating": "keep",
+  "selected_seconds": [4.5, 40],
+  "visual": [{"start": 0, "end": 12.5, "text": "elephant on the bank"}],
+  "speech": [{"start": 10, "end": 14, "text": "here it comes"}]
+}
+---
+```
+
+Times are seconds from the start of the clip, with `0 <= start < end`. A label whose times are contradictory or past the end of the clip keeps its text, loses its times and is counted as an unusable timing.
+
+The original's path is `relative_path` if given. Otherwise it is the file next to the sidecar, then the stored `path`. A path that is absolute or leaves the folder is never stored.
+
+These are skipped and reported:
+
+- sidecars over 1 MiB, unreadable or malformed
+- sidecars without a usable original path, including Apple Photos assets
+- sidecars that disagree about one original. None of them is kept
+- links
+
+Identical copies of a sidecar for one original count once and are reported as duplicates. If any sidecar was skipped, search says so, because a missing match then proves nothing.
+
+## The file
+
+One SQLite file, readable only by you, outside the catalogued folder. `--max-mib` limits its total size for a refresh, 64 MiB by default. During a change SQLite keeps a temporary `-journal` file beside it, which can be about as large again.
+
+A refresh replaces a drive in one transaction. If it is interrupted, over the limit or fails, the old snapshot stays. A file that is not a Framedex catalogue is refused and left alone. So is one with another schema version. Delete that one and refresh again.
+
+Schema version 1, in `user_version`, with `application_id` 0x46445843:
+
+| Table | Columns |
+|---|---|
+| `drives` | `id`, `label`, `refreshed_at`, `skipped`, `duplicates`, `bad_timings` |
+| `records` | `id`, `drive_id`, `relative_path`, `sidecar_sha256`, `size_bytes`, `original_sha256`, `original_state`, `media_type`, `rating`, `rating_source`, `copied_assessment`, `sampled_seconds` |
+| `evidence` | `id`, `record_id`, `kind`, `start_s`, `end_s`, `text` |
+
+`kind` is `description`, `keywords`, `visual` or `speech`. An empty `start_s` or `end_s` means unknown.
+
+## Limits
+
+- No GPS, place names, faces, notes, media or absolute path fields are copied. The text itself is copied as written, so a description or transcript that mentions a name, a place or a path still holds it. Treat the catalogue as private.
+- `verified` means the same bytes as at the hashed refresh. It does not prove that the sidecar described those bytes, only that the size agreed if one was recorded.
+- An exact clone of a drive verifies like the original. The check compares content, not hardware.
+- `--hash` starts over if it is interrupted.
+- An unreadable subfolder refuses the whole refresh rather than dropping its records.
+- Purging overwrites the text inside the file. It cannot erase backups, or old disk blocks on an SSD.
+- Search reads every record each time. It matches words, not meaning. Speed on a large archive has not been measured.
+- Needs macOS or Linux. Tested on Linux with synthetic files only.

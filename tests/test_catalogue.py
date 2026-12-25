@@ -1,0 +1,404 @@
+"""Tests for framedex.catalogue. Hermetic: synthetic sidecars and stand-in bytes
+for originals in tmp_path, no media, no network."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sqlite3
+import stat
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from framedex import catalogue
+from framedex.catalogue import main, open_catalogue, refresh, shared_moments
+from framedex.darktable import Refused
+from framedex.pipeline import serialize_sidecar, sidecar_path
+
+
+def _original(root: Path, rel: str, data: bytes) -> Path:
+    media = root / rel
+    media.parent.mkdir(parents=True, exist_ok=True)
+    media.write_bytes(data)
+    return media
+
+
+def _standard(root: Path, rel: str, data: bytes, scene: str, **extra: Any) -> Path:
+    """An original plus the sidecar fdx itself would write for it."""
+    media = _original(root, rel, data)
+    fm: dict[str, Any] = {
+        "file": media.name,
+        "duration_seconds": 90.0,
+        "size_bytes": len(data),
+        "path": rel,
+        "rating": "keep",
+        "keywords": ["travel"],
+        **extra,
+    }
+    body = [("Description", f"**Scene:** {scene}")]
+    return serialize_sidecar(sidecar_path(media), fm, media.name, body)
+
+
+def _json_record(root: Path, name: str, body: str = "", **fields: Any) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    out = root / f"{name}.description.md"
+    out.write_text(f"---\n{json.dumps(fields)}\n---\n{body}", encoding="utf-8")
+    return out
+
+
+def _drive(tmp_path: Path, where: str = "mnt/SSD", tag: str = "a") -> Path:
+    """Three clips. Another tag gives the same names and sizes, other content."""
+    root = tmp_path / where
+    for i in range(3):
+        _standard(
+            root, f"day/clip{i}.MOV", f"{tag}{i}".encode() * 50, f"{tag} pier {i}"
+        )
+    return root
+
+
+def _find(db: Path, *terms: str, **kw: Any) -> dict[str, Any]:
+    with closing(open_catalogue(str(db))) as conn:
+        return catalogue.search(conn, list(terms), **kw)
+
+
+def _verify(db: Path, drive: str, path: str, root: Path) -> str:
+    with closing(open_catalogue(str(db))) as conn:
+        return str(catalogue.verify(conn, drive, path, str(root))["result"])
+
+
+@pytest.fixture
+def db(tmp_path: Path) -> Path:
+    return tmp_path / "fdx.db"
+
+
+# --- what is stored --------------------------------------------------------
+
+
+def test_standard_sidecar_is_searchable_offline_without_private_fields(
+    tmp_path: Path, db: Path
+) -> None:
+    root = tmp_path / "ssd"
+    media = _original(root, "trip/a.MOV", b"clip")
+    fm = {
+        "path": str(media),  # an old sidecar with an absolute path
+        "size_bytes": 4,
+        "duration_seconds": 90.0,
+        "user_rating": "review",
+        "rating": "keep",
+        "user_note": "SECRETNOTE",
+        "location": {"lat": 12.3456, "lon": 65.4321, "place": "SECRETPLACE"},
+        "faces": [{"cluster_id": "SECRETFACE"}],
+        "notable_timestamp": "00:42",
+    }
+    body = [
+        ("Description", "**Scene:** An elephant at a pier."),
+        ("Transcript (en, 1 speakers)", "[SPEAKER_00] (00:01:05) look at the splash"),
+        ("My notes", "SECRETSECTION"),
+    ]
+    serialize_sidecar(sidecar_path(media), fm, "a.MOV", body)
+    refresh(str(root), str(db), label="SSD A")
+    shutil.rmtree(root)  # the drive is gone
+
+    hit = _find(db, "elephant")["results"][0]
+    assert hit["relative_path"] == "trip/a.MOV"
+    assert (hit["rating"], hit["rating_source"]) == ("review", "user")
+    # A whole-clip description proves no time, and neither do the model's guess
+    # of a notable moment or the start-only transcript block.
+    assert (hit["match"], hit["moments"]) == ("time_unknown", [])
+    speech = _find(db, "splash")["results"][0]
+    assert (speech["match"], speech["moments"]) == ("time_unknown", [])
+    assert speech["evidence"] == [
+        {"kind": "speech", "start": 65.0, "end": None, "text": "look at the splash"}
+    ]
+    raw = db.read_bytes()
+    for private in (b"SECRET", b"12.34", b"65.43", b"SPEAKER", str(tmp_path).encode()):
+        assert private not in raw
+    assert stat.S_IMODE(db.stat().st_mode) == 0o600
+
+
+def test_events_in_different_parts_of_a_clip_are_not_simultaneous(
+    tmp_path: Path, db: Path
+) -> None:
+    _json_record(
+        tmp_path / "ssd",
+        "r1",
+        relative_path="a.MOV",
+        duration_seconds=100,
+        description="An elephant, later a splash and a boat",
+        selected_seconds=[2.0, 61.5],
+        visual=[
+            {"start": 0, "end": 10, "text": "elephant"},
+            {"start": 55.25, "end": 70, "text": "boat"},
+        ],
+        speech=[
+            {"start": 10, "end": 12, "text": "a bird"},
+            {"start": 60, "end": 65, "text": "what a splash"},
+            {"start": 90, "end": 400, "text": "thunder"},  # past the clip's end
+        ],
+    )
+    out = refresh(str(tmp_path / "ssd"), str(db), label="A")
+    assert out["unusable_timings"] == 1
+
+    apart = _find(db, "elephant", "splash")["results"][0]
+    assert (apart["match"], apart["moments"]) == ("no_shared_time", [])
+    assert apart["sampled_seconds"] == [2.0, 61.5]
+    touching = _find(db, "elephant", "bird")["results"][0]
+    assert touching["match"] == "no_shared_time"
+    together = _find(db, "boat", "splash", timed_only=True)["results"][0]
+    assert together["moments"] == [{"start": 60.0, "end": 65.0}]
+    assert _find(db, "thunder")["results"][0]["match"] == "time_unknown"
+    assert _find(db, "elephant", "splash", timed_only=True)["total"] == 0
+    assert _find(db, "phant")["total"] == 0  # words match from their start
+
+
+def test_shared_moments_merges_adjacent_labels_of_one_term() -> None:
+    assert shared_moments([[(0, 5), (5, 9)], [(2, 8)]]) == [(2, 8)]
+    assert shared_moments([[(0, 5)], []]) == []
+
+
+def test_unusable_sidecars_are_reported_and_never_escape(
+    tmp_path: Path, db: Path
+) -> None:
+    root = tmp_path / "ssd"
+    outside = _standard(tmp_path / "elsewhere", "x.MOV", b"x", "outside")
+    _standard(root, "ok.MOV", b"ok", "fine")
+    for i, bad in enumerate(["../x.MOV", "/etc/x.MOV", "a/./b", "C:/x", "a\\b", 7]):
+        _json_record(root, f"bad{i}", relative_path=bad, description="escape")
+    _json_record(root, "abs", path="/other/disk/z.MOV", description="escape")
+    (root / "broken.description.md").write_text("---\n{not json\n---\n")
+    (root / "big.description.md").write_bytes(b"x" * (catalogue.MAX_SIDECAR_BYTES + 1))
+    (root / "link.description.md").symlink_to(outside)
+    (root / "linked").symlink_to(outside.parent)
+    (root / "._ok.MOV.description.md").write_bytes(b"\x00\x05\x16\x07")
+
+    out = refresh(str(root), str(db), label="A")
+    assert (out["records"], out["skipped"]) == (1, 11)
+    assert _find(db, "escape")["total"] == 0
+    assert _find(db, "outside")["total"] == 0
+    assert _find(db, "fine")["incomplete_drives"] == [out["drive_id"]]
+
+
+# --- identity of originals -------------------------------------------------
+
+
+def test_verify_needs_a_hash_and_survives_a_remount(tmp_path: Path, db: Path) -> None:
+    root = _drive(tmp_path)
+    ident = refresh(str(root), str(db), label="SSD")["drive_id"]
+    assert _verify(db, ident, "day/clip0.MOV", root) == "size_only"
+
+    refresh(str(root), str(db), drive=ident, hash_originals=True)
+    kept = refresh(str(root), str(db), drive=ident, label="Renamed")
+    assert (kept["drive_id"], kept["label"], kept["hashed"]) == (ident, "Renamed", 3)
+
+    # Another disk takes the old mount point with the same names and sizes.
+    moved = root.rename(tmp_path / "SSD 1")
+    imposter = _drive(tmp_path, tag="b")
+    assert _verify(db, ident, "day/clip0.MOV", moved) == "verified"
+    assert _verify(db, ident, "day/clip0.MOV", imposter) == "different"
+
+    (moved / "day/clip1.MOV").unlink()
+    assert _verify(db, ident, "day/clip1.MOV", moved) == "missing"
+    (moved / "day/clip1.MOV").symlink_to(moved / "day/clip2.MOV")
+    assert _verify(db, ident, "day/clip1.MOV", moved) == "blocked"
+    (moved / "day").rename(tmp_path / "real")
+    (moved / "day").symlink_to(tmp_path / "real")
+    assert _verify(db, ident, "day/clip0.MOV", moved) == "blocked"
+    with pytest.raises(Refused, match="no such path"):
+        _verify(db, ident, "../SSD 1/day/clip0.MOV", moved)
+
+
+def test_wrong_disk_with_the_same_name_cannot_replace_a_snapshot(
+    tmp_path: Path, db: Path
+) -> None:
+    root = _drive(tmp_path)
+    first = refresh(str(root), str(db), label="SSD")["drive_id"]
+    root.rename(tmp_path / "away")
+    other = _drive(tmp_path, tag="b")
+    before = db.read_bytes()
+    with pytest.raises(Refused, match="0 of 3"):
+        refresh(str(other), str(db), drive=first)
+    assert db.read_bytes() == before
+
+    # The same label is fine. The two drives stay apart by id.
+    second = refresh(str(other), str(db), label="SSD")["drive_id"]
+    assert second != first
+    assert {r["drive_id"] for r in _find(db, "pier")["results"]} == {first, second}
+    assert _find(db, "pier", drive=first)["total"] == 3
+    # Cataloguing a known drive again under a new id would duplicate it.
+    with pytest.raises(Refused, match=first):
+        refresh(str(tmp_path / "away"), str(db), label="Again")
+
+
+def test_same_names_copies_stale_and_missing_originals(
+    tmp_path: Path, db: Path
+) -> None:
+    root = tmp_path / "ssd"
+    _standard(root, "a/IMG.MOV", b"same", "heron one")
+    _standard(root, "b/IMG.MOV", b"same", "heron two")
+    _standard(root, "c/IMG.MOV", b"old", "heron three")
+    (root / "c/IMG.MOV").write_bytes(b"re-exported")
+    _standard(root, "d/IMG.MOV", b"gone", "heron four")
+    (root / "d/IMG.MOV").unlink()
+    _json_record(root, "e", relative_path="e.MOV", description="heron five")
+    _original(root, "e.MOV", b"no recorded size")
+
+    out = refresh(str(root), str(db), label="A", hash_originals=True)
+    states = {"changed": 1, "missing": 1, "present": 2, "size_unknown": 1}
+    assert (out["originals"], out["hashed"]) == (states, 3)
+    hits = {r["relative_path"]: r for r in _find(db, "heron")["results"]}
+    assert len(hits) == 5
+    assert [c["relative_path"] for c in hits["a/IMG.MOV"]["same_bytes_at"]] == [
+        "b/IMG.MOV"
+    ]
+    assert hits["c/IMG.MOV"]["same_bytes_at"] == []
+    # The changed file is not accepted as the original the sidecar describes.
+    assert _verify(db, out["drive_id"], "c/IMG.MOV", root) == "different"
+
+
+def test_duplicate_and_conflicting_sidecars_for_one_original(
+    tmp_path: Path, db: Path
+) -> None:
+    root = tmp_path / "ssd"
+    for name in ("x1", "x2"):
+        _json_record(root, name, relative_path="x.MOV", description="owl")
+    for name in ("y1", "y2", "y3"):
+        _json_record(root, name, relative_path="y.MOV", description=f"fox {name}")
+    out = refresh(str(root), str(db), label="A")
+    assert (out["records"], out["duplicates"], out["skipped"]) == (1, 1, 3)
+    assert _find(db, "owl")["total"] == 1
+    assert _find(db, "fox")["total"] == 0
+
+
+# --- the catalogue file ----------------------------------------------------
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, sqlite3.OperationalError])
+def test_interrupted_refresh_keeps_the_old_snapshot(
+    tmp_path: Path,
+    db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error: type[BaseException],
+) -> None:
+    root = _drive(tmp_path)
+
+    def stop(conn: sqlite3.Connection) -> int:
+        raise error("stop")  # after every row was replaced, before the commit
+
+    with monkeypatch.context() as m:
+        m.setattr(catalogue, "_size", stop)
+        with pytest.raises(error):
+            refresh(str(root), str(db), label="SSD")
+    assert [p.name for p in tmp_path.iterdir()] == ["mnt"]  # nothing half made
+
+    ident = refresh(str(root), str(db), label="SSD")["drive_id"]
+    _standard(root, "day/new.MOV", b"new", "pier new")
+    with monkeypatch.context() as m:
+        m.setattr(catalogue, "_size", stop)
+        with pytest.raises(error):
+            refresh(str(root), str(db), drive=ident)
+    assert _find(db, "pier")["total"] == 3
+    refresh(str(root), str(db), drive=ident)
+    assert _find(db, "pier")["total"] == 4
+
+
+def test_low_budget_refuses_and_changes_nothing(tmp_path: Path, db: Path) -> None:
+    root = _drive(tmp_path)
+    with pytest.raises(Refused, match="limit"):
+        refresh(str(root), str(db), label="SSD", max_bytes=4096)
+    assert not db.exists()
+
+    budget = 80 * 1024
+    ident = refresh(str(root), str(db), label="SSD", max_bytes=budget)["drive_id"]
+    # Fits the early text estimate, but not the file. SQLite stops it.
+    text = "pier " + "w" * 70_000
+    _json_record(root, "long", relative_path="long.MOV", description=text)
+    with pytest.raises(Refused, match="limit"):
+        refresh(str(root), str(db), drive=ident, max_bytes=budget)
+    assert _find(db, "pier")["total"] == 3
+    assert db.stat().st_size <= budget
+
+
+def test_purge_removes_text_and_a_rebuild_keeps_the_id(
+    tmp_path: Path, db: Path
+) -> None:
+    root = _drive(tmp_path)
+    ident = refresh(str(root), str(db), label="SSD")["drive_id"]
+    other = refresh(str(_drive(tmp_path, "two", "b")), str(db), label="B")["drive_id"]
+    assert b"a pier 1" in db.read_bytes()
+    assert main(["purge", "--db", str(db), "--drive", ident]) == 0
+    assert b"a pier 1" not in db.read_bytes()
+    assert {r["drive_id"] for r in _find(db, "pier")["results"]} == {other}
+
+    with pytest.raises(Refused, match="--label"):
+        refresh(str(root), str(db), drive=ident)
+    db.unlink()  # disposable: rebuilt from the sidecars under the same id
+    assert refresh(str(root), str(db), drive=ident, label="SSD")["drive_id"] == ident
+
+
+def test_unrelated_and_other_version_files_are_left_alone(
+    tmp_path: Path, db: Path
+) -> None:
+    root = _drive(tmp_path)
+    text = tmp_path / "notes.txt"
+    text.write_text("mine")
+    foreign = tmp_path / "foreign.db"
+    with closing(sqlite3.connect(foreign)) as conn:
+        conn.execute("CREATE TABLE t (x)")
+    refresh(str(root), str(db), label="SSD")
+    link = tmp_path / "link.db"
+    link.symlink_to(db)
+    newer = tmp_path / "newer.db"
+    shutil.copy(db, newer)
+    with closing(sqlite3.connect(newer)) as conn:
+        conn.execute("PRAGMA user_version=99")
+    for path in (text, foreign, link, newer):
+        before = path.read_bytes()
+        with pytest.raises(Refused):
+            refresh(str(root), str(path), label="SSD")
+        assert path.read_bytes() == before
+    with pytest.raises(Refused, match="outside"):
+        refresh(str(root), str(root / "fdx.db"), label="SSD")
+
+
+def test_unmounted_folder_never_empties_a_snapshot(tmp_path: Path, db: Path) -> None:
+    root = _drive(tmp_path)
+    ident = refresh(str(root), str(db), label="SSD")["drive_id"]
+    shutil.rmtree(root)
+    root.mkdir()
+    with pytest.raises(Refused, match="mounted"):
+        refresh(str(root), str(db), drive=ident, confirmed=True)
+    assert _find(db, "pier")["total"] == 3
+
+
+def test_command_line_round_trip_leaves_the_drive_untouched(
+    tmp_path: Path, db: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _drive(tmp_path)
+
+    def tree() -> dict[str, tuple[bytes, int]]:
+        files = [p for p in root.rglob("*") if p.is_file()]
+        return {str(p): (p.read_bytes(), os.stat(p).st_mtime_ns) for p in files}
+
+    before = tree()
+    at = ["--db", str(db)]
+    assert main(["search", "pier", *at]) == 2  # opt-in: no catalogue yet
+    assert not db.exists()
+    capsys.readouterr()
+    assert main(["refresh", str(root), *at, "--label", "SSD", "--hash", "--json"]) == 0
+    ident = json.loads(capsys.readouterr().out)["drive_id"]
+    assert main(["search", "pier", *at, "--limit", "2"]) == 0
+    out = capsys.readouterr().out
+    assert "day/clip0.MOV" in out
+    assert "2 of 3 matches shown" in out
+    assert main(["list", *at]) == 0
+    assert ident in capsys.readouterr().out
+    check = ["verify", str(root), *at, "--drive", ident, "--path"]
+    assert main([*check, "day/clip0.MOV"]) == 0
+    assert main([*check, "day/none.MOV"]) == 2
+    assert tree() == before
+    (root / "day/clip0.MOV").write_bytes(b"zz" * 50)
+    assert main([*check, "day/clip0.MOV"]) == 1

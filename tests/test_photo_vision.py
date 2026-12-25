@@ -109,23 +109,52 @@ def _text(request: dict[str, Any]) -> str:
     return "\n".join(p["text"] for p in parts if p["type"] == "text")
 
 
-def test_second_answer_reorders_only_the_window(server: FakeServer) -> None:
-    ranked = _ranked(5)
+def test_second_answer_promotes_a_frame_across_the_cutoff(server: FakeServer) -> None:
+    ranked = _ranked(10)
+    ranked[9]["scene"] = "unreadable-0001"
     before = copy.deepcopy(ranked)
-    server.replies = [_reply(_answer(2, 1, 3)), _reply(_answer(3, 1, 2))]
+    previews = {**_previews(ranked), "secret-id-10": b"broken"}
+    # Frames 2 to 9 are compared. Frame 9, image 8, is the only readable one
+    # past the cutoff.
+    server.replies = [
+        _reply(_answer(2, 1, 3, 4, 5, 6, 7, 8)),
+        _reply(_answer(8, 1, 2, 3, 4, 5, 6, 7)),
+    ]
 
-    result = refine(_previews(ranked), ranked, 3, model=MODEL)
+    result = refine(previews, ranked, 8, model=MODEL)
 
     assert ranked == before
     stripped = [{k: v for k, v in f.items() if k != "vision"} for f in result]
-    assert stripped == [before[i] for i in (2, 0, 1, 3, 4)]
-    assert result[0]["vision"] == {
+    assert stripped == [before[i] for i in (0, 8, 1, 2, 3, 4, 5, 6, 7, 9)]
+    assert result[1]["vision"] == {
         "model": MODEL,
-        "compared": 3,
-        "baseline_rank": 3,
-        "note": "note 3",
+        "compared": 8,
+        "baseline_rank": 9,
+        "note": "note 8",
     }
-    assert [f["vision"] is not None for f in result] == [True] * 3 + [False] * 2
+    assert [f["vision"] is not None for f in result] == [False] + [True] * 8 + [False]
+
+
+@pytest.mark.parametrize(
+    ("count", "budget", "first", "last"),
+    [(10, 1, 1, 8), (30, 20, 17, 24), (3, 2, 1, 3)],
+)
+def test_window_spans_the_cutoff_and_leaves_the_rest_alone(
+    server: FakeServer, count: int, budget: int, first: int, last: int
+) -> None:
+    ranked = _ranked(count)
+    previews = _previews(ranked)
+    reverse = _reply(_answer(*range(last - first + 1, 0, -1)))
+    server.replies = [reverse, reverse]
+
+    result = refine(previews, ranked, budget, model=MODEL)
+
+    window = list(previews.values())[first - 1 : last]
+    assert [_images(r) for r in server.requests] == [window, window]
+    swapped = [*range(last, first - 1, -1)]
+    order = [*range(1, first), *swapped, *range(last + 1, count + 1)]
+    assert [f["id"] for f in result] == [f"secret-id-{n}" for n in order]
+    assert [f["vision"]["baseline_rank"] for f in result if f["vision"]] == swapped
 
 
 def test_requests_are_local_fresh_and_carry_only_pictures(server: FakeServer) -> None:
@@ -193,6 +222,7 @@ GOOD = _answer(1, 2)
         (_reply(None), "no text"),
         (_reply(GOOD, message={"tool_calls": [{"id": "1"}]}), "call a tool"),
         (_reply("```json\n" + GOOD + "\n```"), "not valid JSON"),
+        (_reply(GOOD.replace('"image": 2', '"image": 1, "image": 2')), "repeats a"),
         (_reply(json.dumps({"order": [1, 2]})), "rank exactly 2"),
         (_reply(_answer(1)), "rank exactly 2"),
         (_reply(_answer(1, 1)), "repeats, skips or invents"),
@@ -247,11 +277,11 @@ def test_notes_are_single_line_and_bounded(server: FakeServer) -> None:
     "change",
     [
         {"budget": 0},
-        {"budget": 1},
         {"port": 0},
         {"model": " "},
         {"ranked": [*_ranked(2), *_ranked(1)]},
         {"previews": {}},
+        {"previews": _previews(_ranked(1))},
         {"previews": {**_previews(_ranked(2)), "stranger": _jpeg("x")}},
         {"previews": {**_previews(_ranked(2)), "secret-id-2": b"\x89PNG"}},
         {

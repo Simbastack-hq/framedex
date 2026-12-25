@@ -10,8 +10,9 @@ already loaded: small upright previews, a suggested first pass and every other
 photo one view away. The same suggestions and an equally long list of the
 sharpest photos are frozen in lists.json for `framedex.cull_trial score`.
 
-With --model NAME one vision model already running on this computer looks at the
-first few ranked previews and reorders them, see framedex.photo_vision.
+With --model NAME one vision model already running on this computer compares a few
+previews on both sides of the cutoff, so it can change which photos are suggested,
+see framedex.photo_vision.
 
 Guarantees, in order of importance:
 - originals are only read, never written, moved or renamed
@@ -221,6 +222,8 @@ def check_ranking(rows: Ranking, ids: list[str]) -> list[dict[str, Any]]:
 
 def _evidence(row: dict[str, Any]) -> list[str]:
     """The lines on a card. The page shows the first one without opening it."""
+    if row["scene"].startswith(photo_rank.UNREADABLE):  # its sharpness is no score
+        return ["Not scored, its preview is too small or unreadable. Never suggested"]
     lines = [
         row["reason"] or "No reason given",
         f"visual scene: {row['scene']}",
@@ -244,6 +247,8 @@ def freeze_lists(
     lists, key = photo_rank.freeze_trial(ranked, budget)
     for name in ("pool", "suggested", "sharpness"):
         lists[name] = [key[i] for i in lists[name]]
+    if lists["suggested"] != [r["id"] for r in ranked[:budget]]:
+        raise ShootError("the frozen list differs from the suggestions on the page")
     lists["pool"] = sorted([*lists["pool"], *unseen])
     return lists
 
@@ -379,9 +384,7 @@ def _fill(
     }
     count = min(count, len(scored))
     if model is not None:
-        refined = photo_vision.refine(
-            scored, ranked, photo_vision.MAX_FRAMES, model=model, port=port
-        )
+        refined = photo_vision.refine(scored, ranked, count, model=model, port=port)
         ranked = check_ranking(refined, list(previews))
 
     manifest = build_manifest(stacks, ranked, count, gaps)
@@ -458,7 +461,7 @@ def format_result(result: Result) -> str:
         f"Not on the sheet: {len(result.gaps)}",
     ]
     if result.compared:
-        lines.insert(2, f"The local model reordered the first {result.compared}")
+        lines.insert(2, f"The local model compared {result.compared} photos")
     by_reason: dict[str, list[str]] = {}
     for g in result.gaps:
         by_reason.setdefault(g["reason"], []).append(Path(g["id"]).name)
@@ -493,8 +496,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--model",
-        help="let this vision model, already served on 127.0.0.1, reorder the first "
-        f"{photo_vision.MAX_FRAMES} photos. Off by default",
+        help="let this vision model, already served on 127.0.0.1, reorder up to "
+        f"{photo_vision.MAX_FRAMES} photos around the cutoff. Off by default",
     )
     parser.add_argument(
         "--port",

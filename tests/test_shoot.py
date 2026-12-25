@@ -291,7 +291,37 @@ def test_a_folder_without_a_scorable_photo_suggests_nothing(
     manifest = _payload(result.index)["manifest"]
     darktable.check_manifest(manifest)
     assert (result.frames, manifest["suggested"]) == (1, [])
+    (card,) = manifest["sheet"]["photos"]
+    assert len(card["evidence"]) == 1  # no made-up scene or sharpness
+    assert card["evidence"][0].startswith("Not scored")
     assert not (tmp_path / "out/lists.json").exists()
+
+
+@pytest.mark.parametrize("scorable", [0, 1])
+def test_a_model_is_refused_without_two_scored_photos(
+    src: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    scorable: int,
+) -> None:
+    monkeypatch.setattr(photo_rank, "rank", REAL_RANK)
+    _view(src / "thin.jpg", 1, (800, 8))
+    for n in range(scorable):
+        _view(src / f"{n}.jpg", n)
+    out = tmp_path / "out"  # the fixture fails the test if a connection opens
+    assert shoot.main([str(src), "--output", str(out), "--model", "m"]) == 1
+    assert "at least two readable previews" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_a_frozen_list_that_differs_from_the_page_is_refused() -> None:
+    rows = _rank({"f00001": b"", "f00002": b"", "f00003": b""}, 1)
+    lists = shoot.freeze_lists(rows, 2, ["f00004"])
+    assert lists["suggested"] == ["f00003", "f00002"]
+    rows[0]["scene"] = f"{photo_rank.UNREADABLE}0001"  # the page would suggest it
+    with pytest.raises(shoot.ShootError, match="differs"):
+        shoot.freeze_lists(rows, 2, [])
 
 
 class _Server:
@@ -336,15 +366,18 @@ def _sent(call: tuple[Any, ...]) -> list[bytes]:
     return [base64.b64decode(u.split(",", 1)[1]) for u in urls]
 
 
-def test_a_named_local_model_reorders_the_page_and_the_frozen_list(
-    src: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_named_local_model_changes_the_page_and_the_frozen_list(
+    src: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setattr(photo_rank, "rank", REAL_RANK)
     for n in range(10):
         _view(src / f"SECRET_{n}.JPG", n)
     _view(src / "SECRET_thin.JPG", 99, (800, 8))
     plain = tmp_path / "plain"
-    assert shoot.main([str(src), "--output", str(plain), "--budget", "4"]) == 0
+    assert shoot.main([str(src), "--output", str(plain), "--budget", "7"]) == 0
 
     server = _Server()
     monkeypatch.setattr("http.client.HTTPConnection", server)
@@ -353,17 +386,20 @@ def test_a_named_local_model_reorders_the_page_and_the_frozen_list(
     for name in ("http_proxy", "HTTP_PROXY", "ALL_PROXY"):
         monkeypatch.setenv(name, "http://SECRET-proxy:1")
     out = tmp_path / "out"
-    args = [str(src), "--output", str(out), "--budget", "4", "--model", "local-vision"]
+    args = [str(src), "--output", str(out), "--budget", "7", "--model", "local-vision"]
+    capsys.readouterr()
     assert shoot.main(args) == 0
+    assert "The local model compared 8 photos" in capsys.readouterr().out
 
     # Two requests, the same eight stripped previews, and nothing about them.
+    # They are numbers 3 to 10. The thin photo is number 11 and never sent.
     assert len(server.calls) == 2
     before = [r["id"] for r in _load(plain / "ranking.json")["ranked"]]
     frames = {f["id"]: f for f in _load(out / "frames.json")["frames"]}
     previews = _payload(out / "index.html")["previews"]
     shown = [
         (out / "previews" / f"{previews[frames[i]['path']]}.jpg").read_bytes()
-        for i in before[:8]
+        for i in before[2:10]
     ]
     for call in server.calls:
         assert call[:4] == (
@@ -377,19 +413,23 @@ def test_a_named_local_model_reorders_the_page_and_the_frozen_list(
         for private in ("SECRET", str(tmp_path), "f000", "scene-", "sharpness"):
             assert private not in text
 
-    # The last of the eight leads now. The page and the frozen list agree.
+    # Numbers 8 to 10 came in from below the cutoff. The page and the frozen
+    # list agree.
     lists = _load(out / "lists.json")
-    assert lists["suggested"] == before[7:3:-1]
+    assert lists["suggested"] == [*before[:2], *before[9:4:-1]]
     assert lists["sharpness"] == _load(plain / "lists.json")["sharpness"]
     manifest = _payload(out / "index.html")["manifest"]
     assert [frames[i]["path"] for i in lists["suggested"]] == manifest["suggested"]
     photos = {p["id"]: p for p in manifest["sheet"]["photos"]}
     assert len(photos) == 11
-    lead = photos[manifest["suggested"][0]]["evidence"]
-    assert lead[0] == "Local model: note 8"
-    assert lead[-1] == ("local-vision compared 8 photos, this one was number 8 before")
-    untouched = photos[frames[before[8]]["path"]]["evidence"]
-    assert not any("model" in line for line in untouched)
+    promoted = photos[manifest["suggested"][2]]["evidence"]
+    assert promoted[0] == "Local model: note 8"
+    assert (
+        promoted[-1] == "local-vision compared 8 photos, this one was number 10 before"
+    )
+    for i in (before[0], before[10]):
+        untouched = photos[frames[i]["path"]]["evidence"]
+        assert not any("model" in line for line in untouched)
 
 
 def test_a_failed_model_leaves_no_page(

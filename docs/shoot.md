@@ -29,7 +29,7 @@ Decisions open only on the exact shoot they came from. The page binds them to ev
 | `--output` | New folder outside the source. Its parent must exist. Required |
 | `--budget 60` | How many stacks to suggest, instead of about 20% |
 | `--max-mib 512` | Limit for all previews together. The default is 256 |
-| `--model NAME` | Let a vision model already running on this computer reorder the first photos. Off by default |
+| `--model NAME` | Let a vision model already running on this computer reorder up to 8 photos around the cutoff. Off by default |
 | `--port 8077` | Port of that model's server on `127.0.0.1`. Only with `--model` |
 
 ## What it reads
@@ -62,10 +62,12 @@ Exit code 0 means the page was made, even if some photos were left out. Code 1 m
 python -m framedex.shoot /Volumes/SSD-2024/2024-08-shoot --output ~/fdx-review/with-model --model my-vision-model
 ```
 
-Start the model server yourself first. Framedex never starts one, looks for one or downloads a model. After the ranking, the strongest photos, at most 8, go to `127.0.0.1` in exactly two requests, however large the shoot is. The model sees the small previews without metadata, numbered "Image 1" onwards. It gets no file names, ids, scores or ratings. See [photo-vision.md](photo-vision.md) for the server it needs and the full list of checks.
+Start the model server yourself first. Framedex never starts one, looks for one or downloads a model. After the ranking, at most 8 photos from around the cutoff, normally the last 4 suggestions and the next 4 photos, go to `127.0.0.1` in exactly two requests, however large the shoot is. The model sees the small previews without metadata, numbered "Image 1" onwards. It gets no file names, ids, scores or ratings. See [photo-vision.md](photo-vision.md) for the server it needs and the full list of checks.
 
 - Those photos trade places with each other. Every other photo stays where it was.
-- With 8 or more suggestions, only their order changes. With fewer, the model can also change which ones are suggested.
+- The model can move a photo from below the cutoff into the suggestions, and another one out. The number of suggestions stays the same. When everything that could be scored is already suggested, only the order of the first 8 changes.
+- It does not see suggestions far above the cutoff or photos far below it. See [what is compared](photo-vision.md#what-is-compared).
+- Photos that could not be scored are never sent. With fewer than two scored photos the run is refused and leaves no page.
 - A compared card shows the model's one-line note first, then the ranking's own reason and the earlier place.
 - If the model is missing, slow or gives a malformed answer, the run fails with the reason and leaves no page. Run again without `--model` for the ranking alone. It never falls back silently.
 
@@ -79,11 +81,12 @@ Write `picks.json` as described there, with the ids from `frames.json`, then sco
 python -m framedex.cull_trial score ~/fdx-review/2024-08-shoot/lists.json < picks.json
 ```
 
-- **Pairs.** A RAW + JPEG pair is one entry under its `stack` id. If you picked the hidden JPEG, write the `stack` id.
+- **Pairs.** A RAW + JPEG pair is one entry under its `stack` id. The JPEG alternate is in `frames.json` but outside the trial, so its own id is not in `lists.json`. If you picked it, write the `stack` id.
 - **Bursts.** Burst frames are not stacked. Each is its own entry, and near repeats rank late. Group them in one scene in `picks.json`.
 - **Ties.** Equal scores go by id, so by file name, in both lists.
 - **Photos without a preview.** They stay in the pool and in neither list, so picking one counts as a miss for both.
-- **Photos too thin to score.** They are on the sheet under All and in the pool, but never suggested. They can leave fewer suggestions than `--budget`. If no photo can be scored, nothing is suggested and there is no `lists.json`.
+- **With `--model`.** The suggestions include the model's changes, so the score is for the ranking and the model together.
+- **Photos too thin to score.** They are on the sheet under All, marked "Not scored", and in the pool, but never suggested. They can leave fewer suggestions than `--budget`. If no photo can be scored, nothing is suggested and there is no `lists.json`.
 - **Other left-out files**, such as video, HEIC and symlinks, are not in the pool. Count picks among them yourself.
 - **Time.** Neither capture time nor your review time is recorded. Time yourself if you want to compare effort.
 

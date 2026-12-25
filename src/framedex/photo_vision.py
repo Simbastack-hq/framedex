@@ -1,8 +1,9 @@
 """
-framedex.photo_vision — optional local vision review of a small shortlist.
+framedex.photo_vision — optional local vision review of the selection cutoff.
 
 Experimental and unreleased. Takes an existing ranking and lets one vision
-model on this machine reorder the first few frames by looking at them:
+model on this machine reorder a few frames on both sides of the cutoff, so it
+can change which frames are selected:
 
     refine(previews, ranked, budget, model="my-vision-model", port=8077)
 
@@ -23,6 +24,8 @@ import http.client
 import json
 import time
 from typing import Any
+
+from framedex.photo_rank import UNREADABLE
 
 HOST = "127.0.0.1"  # the only address this module ever talks to
 CHAT_PATH = "/v1/chat/completions"  # OpenAI-compatible chat endpoint
@@ -65,7 +68,7 @@ give your own complete final ranking.
 
 _FORMAT = """
 Reply with one JSON object and nothing else, listing every photo exactly once, \
-best first:
+best first. Each "why" describes only its own photo, without photo numbers:
 {"ranking": [{"image": <number>, "why": "<one short sentence>"}]}
 """
 
@@ -92,14 +95,15 @@ def refine(
     model: str,
     port: int = PORT,
 ) -> list[dict[str, Any]]:
-    """Reorder the strongest frames of ranked after two local vision passes.
+    """Reorder the frames around the cutoff after two local vision passes.
 
-    Compares the first min(budget, 8) frames that have a preview. They trade
-    places only among themselves. Returns copies of all frames with one added
-    key, "vision": a dict for each compared frame, None for every other one.
-    Raises VisionError if anything at all goes wrong."""
-    if type(budget) is not int or budget < 1:
-        raise VisionError("the budget must be a whole number of at least 1")
+    budget is the cutoff: ranked[:budget] is the selection. Compares at most 8
+    readable frames with a preview, from both sides of the cutoff when both have
+    one, so frames can move in and out of the selection. Otherwise compares the
+    first 8, which changes their order but not the selection. Compared frames
+    trade places only among themselves. Returns copies of all frames with one
+    added key, "vision": a dict for each compared frame, None for every other
+    one. Raises VisionError if anything at all goes wrong."""
     check_target(model, port)
     ids = [frame.get("id") for frame in ranked]
     if not all(isinstance(i, str) and i for i in ids) or len(set(ids)) != len(ids):
@@ -107,10 +111,18 @@ def refine(
     if not previews.keys() <= set(ids):
         raise VisionError("a preview belongs to no ranked frame")
 
-    slots = [pos for pos, i in enumerate(ids) if i in previews]
-    slots = slots[: min(budget, MAX_FRAMES)]
-    if len(slots) < 2:
-        raise VisionError("a comparison needs at least two frames with previews")
+    usable = [
+        pos
+        for pos, frame in enumerate(ranked)
+        if frame["id"] in previews
+        and not str(frame.get("scene")).startswith(UNREADABLE)
+    ]
+    # Before the budget, which is 0 when a shoot has no readable frame at all.
+    if len(usable) < 2:
+        raise VisionError("a comparison needs at least two readable previews")
+    if type(budget) is not int or budget < 1:
+        raise VisionError("the budget must be a whole number of at least 1")
+    slots = _window(usable, budget)
     jpegs = [previews[ranked[pos]["id"]] for pos in slots]
     for pos, jpeg in zip(slots, jpegs, strict=True):
         _check_jpeg(jpeg, pos + 1)
@@ -134,6 +146,16 @@ def refine(
             },
         }
     return result
+
+
+def _window(usable: list[int], budget: int) -> tuple[int, ...]:
+    """At most MAX_FRAMES neighbours from usable, half on each side of the
+    cutoff. A side with fewer leaves its room to the other."""
+    inside = sum(pos < budget for pos in usable)
+    start = 0
+    if inside < len(usable):  # otherwise there is nothing to swap in
+        start = max(0, min(inside - MAX_FRAMES // 2, len(usable) - MAX_FRAMES))
+    return tuple(usable[start : start + MAX_FRAMES])
 
 
 def _check_jpeg(data: bytes, rank: int) -> None:
@@ -202,8 +224,14 @@ def _post(body: bytes, port: int) -> bytes:
 
 
 def _load_object(text: str | bytes, what: str) -> dict[str, Any]:
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        found = dict(pairs)
+        if len(found) != len(pairs):  # json would silently keep the last one
+            raise VisionError(f"{what} repeats a JSON key")
+        return found
+
     try:
-        value = json.loads(text)
+        value = json.loads(text, object_pairs_hook=unique)
     except (ValueError, RecursionError) as e:
         raise VisionError(f"{what} is not valid JSON") from e
     if not isinstance(value, dict):

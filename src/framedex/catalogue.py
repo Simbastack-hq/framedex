@@ -257,7 +257,15 @@ def _frontmatter(text: str) -> tuple[dict[str, Any], str]:
             fm = load_strict_json(io.StringIO(parts[0]))
         else:
             fm = yaml.safe_load(parts[0])
-    except (yaml.YAMLError, ValueError, RecursionError):
+    except (
+        yaml.YAMLError,
+        ValueError,
+        RecursionError,
+        # PyYAML leaks these for values that do not fit their type, like !!int ""
+        LookupError,
+        AttributeError,
+        OverflowError,
+    ):
         raise _Skip("frontmatter is not valid YAML or JSON") from None
     if not isinstance(fm, dict):
         raise _Skip("frontmatter is not a mapping")
@@ -266,8 +274,9 @@ def _frontmatter(text: str) -> tuple[dict[str, Any], str]:
 
 def _original_path(fm: dict[str, Any], loc: str, present: Callable[[str], bool]) -> str:
     """The original's path relative to the named folder. `loc` is the sidecar's
-    own path without its suffix. As in fdx-query, an original next to its
-    sidecar beats the stored `path`, which is relative to an unknown scan root."""
+    own path without its suffix, where fdx found the original. The stored `path`
+    is relative to an unknown scan root, so it never locates a file. It only
+    tells whether the sidecar still has the name of a missing original."""
     explicit = fm.get("relative_path")
     if explicit is not None:
         if not _safe(explicit):
@@ -280,15 +289,11 @@ def _original_path(fm: dict[str, Any], loc: str, present: Callable[[str], bool])
         raise _Skip("no original path recorded")
     if ".." in stored.split("/"):
         raise _Skip("path leaves the folder")
-    if _safe(stored) and present(stored):
-        return stored
-    if _safe(loc) and (
-        f"/{stored}".endswith(f"/{loc}") or f"/{loc}".endswith(f"/{stored}")
+    if _safe(loc) and name_key(os.path.basename(stored)) == name_key(
+        os.path.basename(loc)
     ):
         return loc
-    if not _safe(stored):
-        raise _Skip("path is absolute or not portable")
-    return stored
+    raise _Skip("no original next to the sidecar, and path alone is ambiguous")
 
 
 def parse_sidecar(raw: bytes, loc: str, present: Callable[[str], bool]) -> Record:
@@ -308,6 +313,10 @@ def parse_sidecar(raw: bytes, loc: str, present: Callable[[str], bool]) -> Recor
             " ".join(text.replace("**", "").split()) if isinstance(text, str) else ""
         )
         if clean:
+            try:
+                clean.encode("utf-8")
+            except UnicodeEncodeError:  # YAML lets "\ud800" through
+                raise _Skip("text is not valid Unicode") from None
             s, e, usable = _timing(start, end, duration)
             bad += not usable
             evidence[(kind, s, e, clean)] = None

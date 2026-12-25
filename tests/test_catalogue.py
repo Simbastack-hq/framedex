@@ -182,6 +182,34 @@ def test_unusable_sidecars_are_reported_and_never_escape(
     assert _find(db, "fine")["incomplete_drives"] == [out["drive_id"]]
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        'a: !!int ""',
+        'a: !!float ""',
+        'a: !!bool "maybe"',
+        'a: !!timestamp "soon"',
+        "a: 2024-99-99",
+        "a: " + "1:" * 200 + "1.5",  # base 60, beyond the float range
+        r'a: "\UFFFFFFFF"',
+        r'description: "escape \ud800"',  # loads, but cannot be stored as text
+    ],
+)
+def test_a_value_yaml_cannot_build_skips_only_that_sidecar(
+    tmp_path: Path, db: Path, line: str
+) -> None:
+    root = tmp_path / "ssd"
+    _standard(root, "ok.MOV", b"ok", "fine")
+    (root / "bad.description.md").write_text(
+        f"---\nrelative_path: bad.MOV\nkeywords: [escape]\n{line}\n---\n"
+    )
+    out = refresh(str(root), str(db), label="A")
+    assert (out["records"], out["skipped"]) == (1, 1)
+    assert out["skipped_sidecars"][0]["path"] == "bad.description.md"
+    assert _find(db, "escape")["total"] == 0
+    assert _find(db, "fine")["incomplete_drives"] == [out["drive_id"]]
+
+
 # --- identity of originals -------------------------------------------------
 
 
@@ -472,6 +500,60 @@ def test_same_names_copies_stale_and_missing_originals(
     assert hits["c/IMG.MOV"]["same_bytes_at"] == []
     # The changed file is not accepted as the original the sidecar describes.
     assert _verify(db, out["drive_id"], "c/IMG.MOV", root) == "different"
+
+
+@pytest.mark.parametrize(
+    "stored",
+    ["A.mov", "day/A.mov", "ssd/day/A.mov", "night/A.mov", "/old/disk/A.mov"],
+)
+def test_a_missing_original_is_never_replaced_by_a_namesake(
+    tmp_path: Path, db: Path, stored: str
+) -> None:
+    root = tmp_path / "ssd"
+    clip = root / "day/A.mov"
+    _standard(root, "day/A.mov", b"original", "owl", path=stored)
+    _standard(root, "B.mov", b"hello", "falcon")
+    away = clip.rename(tmp_path / "away.mov")
+    # Unrelated files of the same name and size, also where `path` points.
+    for rel in {"A.mov", stored.lstrip("/")} - {"day/A.mov"}:
+        _original(root, rel, b"wrongone")
+
+    def owl() -> tuple[str, str, bool]:
+        hit = _find(db, "owl")["results"][0]
+        return hit["relative_path"], hit["original_at_refresh"], hit["original_hashed"]
+
+    ident = refresh(str(root), str(db), label="A", hash_originals=True)["drive_id"]
+    assert owl() == ("day/A.mov", "missing", False)
+    assert _verify(db, ident, "day/A.mov", root) == "missing"
+
+    # The same holds when the drive comes back with and then without the file.
+    away.rename(clip)
+    refresh(str(root), str(db), drive=ident, hash_originals=True)
+    assert _verify(db, ident, "day/A.mov", root) == "verified"
+    clip.unlink()
+    refresh(str(root), str(db), drive=ident, hash_originals=True)
+    assert owl() == ("day/A.mov", "missing", True)
+    assert _verify(db, ident, "day/A.mov", root) == "missing"
+
+
+def test_a_sidecar_under_another_name_needs_its_original_or_relative_path(
+    tmp_path: Path, db: Path
+) -> None:
+    root = tmp_path / "ssd"
+    _standard(root, "B.mov", b"hello", "falcon")
+    _original(root, "old.mov", b"wrongone")
+    _standard(root, "new.mov", b"original", "owl", path="old.mov").rename(
+        root / "renamed.mov.description.md"
+    )
+    out = refresh(str(root), str(db), label="A", hash_originals=True)
+    assert (out["records"], out["skipped"]) == (1, 1)
+    assert "ambiguous" in out["skipped_sidecars"][0]["reason"]
+
+    # Renamed together, the file next to the sidecar is the original.
+    (root / "new.mov").rename(root / "renamed.mov")
+    out = refresh(str(root), str(db), drive=out["drive_id"], hash_originals=True)
+    assert (out["records"], out["skipped"]) == (2, 0)
+    assert _find(db, "owl")["results"][0]["relative_path"] == "renamed.mov"
 
 
 def test_duplicate_and_conflicting_sidecars_for_one_original(

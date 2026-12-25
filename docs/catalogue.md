@@ -128,12 +128,19 @@ A JSON record with timed evidence looks like this.
 
 Times are seconds from the start of the clip, with `0 <= start < end`. A label whose times are contradictory or past the end of the clip keeps its text, loses its times and is counted as an unusable timing.
 
-The original's path is `relative_path` if given. Otherwise it is the file next to the sidecar, then the stored `path`. A path that is absolute or leaves the folder is never stored.
+The original's path is found in this order:
+
+1. `relative_path`, if given. It is relative to the folder you name, and the only way to catalogue sidecars kept apart from their originals. One that is absolute or leaves the folder is refused.
+2. The file next to the sidecar, named like the sidecar without `.description.md`.
+3. If that file is gone but `path` ends in the same file name, still the place next to the sidecar. The record is `missing` until the file is back.
+4. Otherwise the sidecar is skipped, for example when it was renamed without its original.
+
+`path` never decides where to look. It is relative to whatever folder was indexed at the time, so in the folder you name now it may lead to an unrelated file with the same name. If an original was moved without its sidecar, move the sidecar too.
 
 These are skipped and reported:
 
-- sidecars over 1 MiB, unreadable or malformed
-- sidecars without a usable original path, including Apple Photos assets
+- sidecars over 1 MiB, unreadable or malformed, including a YAML value that does not fit its declared type
+- sidecars whose original cannot be located by the rules above, including Apple Photos assets
 - sidecars that disagree about one original. None of them is kept
 - links
 

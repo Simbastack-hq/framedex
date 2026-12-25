@@ -1749,6 +1749,72 @@ test('a refusal during an attach that goes stale or replaces the name is neither
   assert.deepEqual([...h.S.urls], ['blob:IMG_0734.JPG:2']);
 });
 
+// ---- a shoot embedded by python -m framedex.shoot ----------------------------
+// Shaped like shoot.py output. hash stands for the pixels of the first photo.
+const embeddedShoot = (hash = 'a'.repeat(64)) => {
+  const item = (id, rank, alternates = []) => ({ id, media_type: 'image', rating: null, rating_source: 'none', creation_time: null, scene: null,
+    group: alternates.length ? { kind: 'raw_jpeg', id: 'f0001' } : null, alternates, evidence: ['sharpest of 2', 'visual scene: s1', 'sharpness: 9'], rank });
+  return {
+    name: 'shoot',
+    manifest: { format: 'fdx-cull', version: 1, input_records: 4, suggested: ['/s/<b>.JPG'], gaps: [{ id: '/s/clip.mov', reason: 'unsupported_format' }],
+      sheet: { photos: [item('/s/A.CR3', 1, ['/s/A.JPG']), item('/s/<b>.JPG', 2)], videos: [], omitted: [],
+        summary: { source: 'framedex.shoot', frames: [['/s/A.CR3', 10, hash]] } } },
+    previews: { '/s/A.CR3': 'f0001-' + hash.slice(0, 12), '/s/A.JPG': 'f0002-bbbbbbbbbbbb', '/s/<b>.JPG': 'f0003-cccccccccccc' },
+  };
+};
+
+test('an embedded shoot gives every frame its own preview and refuses any other address', () => {
+  const { previews } = C.readShoot(embeddedShoot());
+  assert.deepEqual(plain([...previews.values()].map((p) => [p.status, p.url])), [['shown', 'previews/f0001-aaaaaaaaaaaa.jpg'],
+    ['shown', 'previews/f0002-bbbbbbbbbbbb.jpg'], ['shown', 'previews/f0003-cccccccccccc.jpg']]);
+  for (const bad of ['../../secret', 'https://x.test/a', 'f0001', '', null]) {
+    const d = embeddedShoot();
+    d.previews['/s/A.JPG'] = bad;
+    assert.throws(() => C.readShoot(d), vmRejection, String(bad));
+  }
+  const missing = embeddedShoot();
+  delete missing.previews['/s/A.JPG'];
+  assert.throws(() => C.readShoot(missing), /no usable preview/);
+});
+
+test('choices for an embedded shoot reopen on it and never on other photos with the same names', async () => {
+  const open = async (d) => ({ stacks: C.validateCull(d.manifest).stacks, sha: await C.fingerprint(d.manifest) });
+  const first = await open(embeddedShoot()), other = await open(embeddedShoot('d'.repeat(64)));
+  const state = C.initialState(first.stacks, true);
+  state[0] = { chosen: '/s/A.JPG', picked: true, pinned: false, second: true };
+  const doc = plain(C.buildDecisions(first.stacks, state, first.sha, false, null, true));
+  assert.deepEqual(plain(C.parseDecisions(doc, first.stacks, first.sha, true)), plain(state));
+  assert.deepEqual(plain(other.stacks), plain(first.stacks), 'only the pictures differ');
+  assert.throws(() => C.parseDecisions(doc, other.stacks, other.sha, true), /different or changed/);
+});
+
+/* Runs the page's own openSheet and openShoot against stand-ins for the DOM. */
+test('a prepared page opens on its shoot, and another sheet drops its previews', async () => {
+  const src = ui();
+  const cut = (head) => fnBody(src, head) + '\n  }\n';
+  const S = { sha: '' }, errors = [];
+  const box = vm.createContext({ crypto: globalThis.crypto, TextEncoder, S, T: { open: 0, sheet: 0, decisions: 0 }, PICK: { disarm() {} }, GAP_STEP: 200,
+    $: () => null, mustAsk: () => false, clearError() {}, closeViewer() {}, resetPreviews() {}, renderAll() {}, announce() {}, plural: () => '',
+    showError: (m) => errors.push(m) });
+  vm.runInContext(coreSrc, box);
+  box.C = box.FdxCore;
+  vm.runInContext('const isCull = (d) => d.format === C.CULL;' + cut('async function openSheet(') + cut('function openShoot(raw) {')
+    + 'globalThis.page = { openSheet, openShoot };', box);
+  box.page.openShoot('{"name":');
+  assert.match(errors[0], /^Shoot refused\. /);
+  assert.equal(S.sha, '', 'a damaged page opens nothing');
+  await box.page.openShoot(JSON.stringify(embeddedShoot()));
+  assert.deepEqual([S.shoot, S.demo, S.view, S.name], [true, false, 'suggested', 'shoot']);
+  assert.ok([...S.previews.values()].every((p) => p.status === 'shown'));
+  assert.ok(S.state.every((st) => !st.picked), 'nothing is picked for the editor');
+  await box.page.openSheet(async () => embeddedShoot().manifest, false, 'manual');
+  assert.equal(S.shoot, false);
+  assert.ok([...S.previews.values()].every((p) => !p.url), 'a manual sheet waits for its own previews');
+  // The page as shipped carries no shoot, so it starts on the demo.
+  assert.equal(html.split('<script type="application/json" id="fdx-shoot"></script>').length, 2);
+  assert.match(src, /if \(embedded\) openShoot\(embedded\);\n  else openDemo\(true\);\n/);
+});
+
 test('settling an attach keeps current records and order, overlaying only checked ids', () => {
   const current = new Map([['a', { status: 'undecodable' }], ['b', { status: 'matched' }], ['c', { status: 'offline' }]]);
   const snapshot = JSON.stringify([...current]);

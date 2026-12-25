@@ -26,7 +26,7 @@ The default vision backend is still `cli`, which sends frames to Anthropic. Plac
 
 ## Unreleased baselines in source
 
-These are the implemented first increment of step 1 below. They are command-line baselines, not the review interface that step 1 still needs.
+These are first increments of steps 1 to 3 below. None has passed the checks those steps ask for.
 
 | You can | With | Guide |
 |---|---|---|
@@ -38,8 +38,10 @@ These are the implemented first increment of step 1 below. They are command-line
 | Compare suggested frames with the sharpest frames at one budget, scored later against withheld picks | `python -m framedex.cull_trial` | [docs/cull-trial.md](docs/cull-trial.md) |
 | Bind a manifest to one RAW folder by hash, then preview or copy only the RAW frames you picked into a new folder for darktable. Never launches darktable. Import checked once by hand on Linux with darktable 5.8.0, one Nikon and one Sony sample | `python -m framedex.darktable` | [docs/darktable.md](docs/darktable.md) |
 | Render a neutral and an optional +1 EV preview of one collected frame from a disposable copy, with an installed darktable 5.8 you name | `python -m framedex.darktable_preview` | [docs/darktable-preview.md](docs/darktable-preview.md) |
+| Turn one photo folder into an offline review page with a suggested first pass and frozen lists for the trial above. `--model` adds two requests to a vision model on your own machine, which can swap photos near the cutoff | `python -m framedex.shoot` | [docs/shoot.md](docs/shoot.md) |
+| Search the sidecar text of a drive that is not plugged in, and check an original by hash when it is back | `python -m framedex.catalogue` | [docs/catalogue.md](docs/catalogue.md) |
 
-All run locally with no network and no model, add no dependencies and leave existing commands unchanged. The RAW preview step needs the existing `images` extra and `exiftool`. The darktable preview step needs darktable 5.8 already installed. `fdx-selects` and `python -m framedex.cull` rank by metadata only and cannot judge composition. Nothing picks or rejects frames for you, and the ranking can miss good frames. Each becomes released when a tagged version ships it.
+All run locally with no network, add no dependencies and leave existing commands unchanged. None uses a model, except `framedex.shoot` when you pass `--model`. The RAW preview and folder review steps need the existing `images` extra, and `exiftool` for RAW files. The darktable preview step needs darktable 5.8 already installed. `fdx-selects` and `python -m framedex.cull` rank by metadata only and cannot judge composition. Nothing picks or rejects frames for you, and the ranking can miss good frames. Each becomes released when a tagged version ships it.
 
 ## Experiments
 
@@ -49,9 +51,9 @@ All run locally with no network and no model, add no dependencies and leave exis
 
 Trustworthy selection comes first. Finished Reels and carousels come last. Each step names what it delivers and what must hold before it counts as released.
 
-1. **A shortlist you can check.** Review one shoot as a shortlist, swap and reject picks and keep alternates one click away. The unreleased baselines above cover the ranking and the scoring. Still to come is the review interface, editor choices saved apart from model scores and release in a tagged version.
+1. **A shortlist you can check.** Review one shoot as a shortlist, swap and reject picks and keep alternates one click away. The unreleased baselines above cover the ranking, the scoring and a first review page that exports your choices apart from any score. Still to come are a check on real shoots and release in a tagged version.
 2. **Less time reviewing a shoot.** Compare frames within each scene on a contact sheet. On a shoot the editor already picked, with past picks hidden, the shortlist must cover most chosen scenes while the editor reviews a small share of frames. It must beat a sharpness-only baseline of the same size and hold up on a second, new shoot. Only the editor decides it is ready.
-3. **Find work on a drive that is not plugged in.** An opt-in, disposable catalogue rebuilt from the sidecars that reports its size. It must survive two drives with the same name, renames, stale files, copies and a missing original, and refuse an ambiguous relink.
+3. **Find work on a drive that is not plugged in.** An opt-in, disposable catalogue rebuilt from the sidecars that reports its size. It must survive two drives with the same name, renames, stale files, copies and a missing original, and refuse an ambiguous relink. The unreleased `framedex.catalogue` is a first version, tested on synthetic files only.
 4. **Find a moment by what was said and what happened.** Search speech and visible action together. Original words, translation, time bounds and uncertainty stay separate. Tested on Hindi, English, mixed speech, silence and music. Without timed evidence, "said this while doing that" is marked unknown.
 5. **Reuse picks in Lightroom.** Opt-in metadata export that never overwrites existing edits. Masks or gradients are previewed on a shortlist only after a blind test.
 6. **Open a new sequence in DaVinci Resolve.** A 30-second sequence first. Source, handles, order and audio sync are checked across nonzero timecode and mixed or variable frame rates. Existing timelines are never touched.

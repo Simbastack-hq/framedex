@@ -63,7 +63,16 @@ Export decisions writes version 2 decisions as for any whole shoot and the page 
 
 Anything else is refused whole and nothing is applied. The page never narrows the sheet to the files that still match. The message gives counts, never names, for example "12 of the 300 photos these decisions name are not among the chosen files", "The chosen files hold 3 photos these decisions do not name" or "The photo names match, but a file size or date differs, or the files left out are not the same." A copy or sync that changes a file's date is enough to refuse.
 
-A folder preparer that writes this manifest shape with full paths, capture times and RAW + JPEG pairs is future work. Photo sheet decisions bind to bare file names and will not carry over to it.
+Photo sheet decisions bind to bare file names. They do not carry over to a page prepared from the same folder, described next.
+
+## A page prepared from one folder
+
+`python -m framedex.shoot` writes a copy of this page with one folder already loaded, RAW + JPEG pairs stacked, previews in place and a first pass suggested. See [shoot.md](shoot.md). It works like a whole shoot, with these differences.
+
+- It opens on that shoot instead of the demo. The previews sit in the `previews` folder beside the page. Attach previews is off.
+- Each card shows why the photo ranked where it did instead of a rating and a time. All is in file name order.
+- Decisions bind to every path, file size and preview picture, so they never open on another shoot that reuses the same names.
+- Only this copy may also load images from disk, and it builds their addresses from checked frame numbers alone. The page in `tools` is unchanged.
 
 ## The demo shoot
 

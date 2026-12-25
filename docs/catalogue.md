@@ -47,15 +47,19 @@ A refused refresh leaves the old snapshot as it was.
 
 ### Copied sidecars and wrong originals
 
-A sidecar copied to another folder looks the same there, but it still describes the file it was written for. With `--hash` the catalogue remembers the first original it hashed for each sidecar at each path. If a later refresh finds other bytes, it is refused.
+A sidecar copied to another folder looks the same there, but it still describes the file it was written for. With `--hash` the catalogue remembers the first original it hashed for each sidecar at each path. It also remembers the last original credited at each path, so an edited sidecar does not make it forget. If a later refresh finds other bytes, it is refused.
 
 If you confirm, the folder is accepted but the old text is not credited to the new file.
 
 - The record is marked `changed`. It keeps the hash of the file it describes, so `verify` says `different` for the new file and `verified` for the real one.
 - Its text stays searchable and is labelled as text of an earlier version. Its rating is dropped, so `--rating` never finds it.
-- Refreshing again, with or without `--hash`, does not clear the mark. Neither does a sidecar that was missing or skipped for a while and then returns.
+- Refreshing again does not clear the mark. Neither does an edited sidecar, a sidecar that was missing or skipped for a while and then returns, or a missing file.
 
-To clear it, bring back the original and refresh with `--hash`. Or index the new file, so that it gets its own sidecar, and refresh with `--hash --confirm-identity` once. The catalogue cannot tell a new description from an edited copy of the old one, so confirm only after indexing.
+To clear it, bring back the original and refresh with `--hash`. Or index the new file, so that it gets its own sidecar, and refresh with `--hash --confirm-identity` once. Without `--hash` a confirmation records no new file and the mark stays.
+
+The catalogue cannot tell a new description from an edited copy of the old one. `--hash --confirm-identity` credits a sidecar that was only edited, rating included, to the new file. So confirm only after indexing.
+
+A refresh without `--hash` cannot see a swap to another file of the same size. The record keeps the earlier hash and stays `present`, `verify` says `different`, and the next refresh with `--hash` is refused.
 
 This memory starts with the first `--hash`. Before that, only a size that differs from the sidecar shows a wrong file. If the first hashed folder was itself the wrong one, purge the drive and start again from the right one.
 
@@ -93,10 +97,10 @@ Search results also show the original's state at the last refresh.
 
 - `present`. The file was there with the size its sidecar records.
 - `size_unknown`. The file was there but the sidecar records no size.
-- `changed`. The size or an earlier hash shows that the sidecar describes another version. The rating is dropped and the new file's hash is never recorded.
+- `changed`. The size or an earlier hash shows that the sidecar describes another version. The rating is dropped and the new file's hash is not recorded. A mark that rests on an earlier hash stays until it is cleared as described above, even while the file is missing.
 - `missing` and `blocked`, as above.
 
-`same bytes` lists other catalogued files with an equal hash, leaving out `changed` ones. A later refresh without `--hash` keeps a hash when the path and the sidecar are unchanged and the size does not contradict it.
+`same bytes` lists other catalogued files with an equal hash, leaving out `changed` ones. A later refresh without `--hash` keeps the hash recorded for a path, even when the sidecar was edited.
 
 ## What it reads
 
@@ -141,7 +145,7 @@ One SQLite file, readable only by you, outside the catalogued folder. `--max-mib
 
 A refresh replaces a drive in one transaction. If it is interrupted, over the limit or fails, the old snapshot stays. A file that is not a Framedex catalogue is refused and left alone. So is one with another schema version. Delete that one and refresh again.
 
-Schema version 2, in `user_version`, with `application_id` 0x46445843:
+Schema version 3, in `user_version`, with `application_id` 0x46445843:
 
 | Table | Columns |
 |---|---|
@@ -149,8 +153,9 @@ Schema version 2, in `user_version`, with `application_id` 0x46445843:
 | `records` | `id`, `drive_id`, `relative_path`, `sidecar_sha256`, `size_bytes`, `original_sha256`, `original_state`, `media_type`, `rating`, `rating_source`, `copied_assessment`, `sampled_seconds` |
 | `evidence` | `id`, `record_id`, `kind`, `start_s`, `end_s`, `text` |
 | `claims` | `drive_id`, `claim`, `original_sha256` |
+| `paths` | `drive_id`, `path_sha256`, `original_sha256`, `size_bytes`, `changed` |
 
-`claim` is a digest of a sidecar's hash and path. Claims outlive a record that disappears, hold no text and go when the drive is purged. Each re-indexed and hashed file adds one, so purge and rebuild if they ever fill the size limit.
+`claim` is a digest of a sidecar's hash and path, `path_sha256` a digest of the path alone. Both tables outlive a record that disappears, hold no text and go when the drive is purged. Each edited or re-indexed sidecar adds a claim once it is hashed, and each hashed path adds one row to `paths`. Both count towards the size limit, so purge and rebuild if they ever fill it.
 
 `kind` is `description`, `keywords`, `visual` or `speech`. An empty `start_s` or `end_s` means unknown.
 

@@ -92,7 +92,7 @@ python -m framedex.cull_trial score ~/fdx-review/2024-08-shoot/lists.json < pick
 
 ## Limits
 
-- Checked with Node and Python tests on synthetic pictures and a scripted stand-in for the model server. Not yet tried in a browser, with real camera files or with a real model.
+- The automated checks use synthetic pictures. In headless Chromium we checked upright previews, the suggestion count, picking, undo, decision export and reopen, and rejection of decisions from another shoot. The offline page made no remote requests. A local model completed both passes on three synthetic pictures. Safari, real camera files and an existing library remain untested.
 - No accuracy or time saving has been measured.
 - Capture time is not read. Photos follow file name order, so two cameras or a counter that rolled over will not interleave by time.
 - At most 12,000 photo files and 100,000 folder entries per run. The ranked previews are held in memory, within `--max-mib`.

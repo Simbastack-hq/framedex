@@ -39,7 +39,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from itertools import groupby
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import quote
 
 import yaml
@@ -67,7 +67,7 @@ from framedex.parsing import (
 from framedex.pipeline import SIDECAR_SUFFIX, split_frontmatter
 
 APPLICATION_ID = 0x46445843  # "FDXC" in the SQLite header, marks our own files
-SCHEMA_VERSION = 2  # SQLite user_version; any other version is refused
+SCHEMA_VERSION = 3  # SQLite user_version; any other version is refused
 DEFAULT_MAX_MIB = 64  # default size limit of the whole catalogue file
 DEFAULT_LIMIT = 50  # search results shown
 MAX_SIDECAR_BYTES = 1024 * 1024  # a larger sidecar is skipped and reported
@@ -103,6 +103,12 @@ CREATE TABLE claims (
   claim TEXT NOT NULL, original_sha256 TEXT NOT NULL,
   PRIMARY KEY (drive_id, claim)
 ) WITHOUT ROWID;
+CREATE TABLE paths (
+  drive_id TEXT NOT NULL REFERENCES drives(id) ON DELETE CASCADE,
+  path_sha256 TEXT NOT NULL, original_sha256 TEXT NOT NULL,
+  size_bytes INTEGER, changed INTEGER NOT NULL,
+  PRIMARY KEY (drive_id, path_sha256)
+) WITHOUT ROWID;
 """
 
 # "[SPEAKER_00] (00:01:05) text", the transcript line fdx writes.
@@ -136,6 +142,15 @@ class Record:
     bad_timings: int
     state: str = "missing"
     sha256: str | None = None
+
+
+class Seen(NamedTuple):
+    """The original last credited at a path. Kept until the drive is purged, while
+    the sidecar is edited, skipped or gone and while the file is missing."""
+
+    sha256: str
+    size: int | None
+    changed: bool  # the file there was found to be another one
 
 
 @dataclass
@@ -573,14 +588,17 @@ def _claim(rec: Record) -> str:
     return hashlib.sha256(f"{rec.sidecar_sha}/{rec.path}".encode()).hexdigest()
 
 
-def _replaced(was: sqlite3.Row, rec: Record) -> bool:
+def _path_key(path: str) -> str:
+    """Names a path whose record may be gone, without storing its text."""
+    return hashlib.sha256(path.encode()).hexdigest()
+
+
+def _replaced(was: Seen, rec: Record) -> bool:
     """Whether the file now at this path is not the one hashed earlier."""
-    if was["original_sha256"] is None:
-        return False
     if rec.sha256 is not None:
-        return bool(rec.sha256 != was["original_sha256"])
+        return rec.sha256 != was.sha256
     return rec.state == "changed" or (
-        rec.state == "present" and was["size_bytes"] not in (None, rec.size)
+        rec.state == "present" and was.size not in (None, rec.size)
     )
 
 
@@ -614,27 +632,36 @@ def _replace(
             own[claim] = sha
     first |= own
     claims = {p: _claim(r) for p, r in new.items()}
-    stale = {  # the sidecar was written for other bytes than the file here
-        p
-        for p, r in new.items()
-        if claims[p] in first
-        and (r.state == "changed" or r.sha256 not in (None, first[claims[p]]))
+    seen = {
+        r["path_sha256"]: Seen(
+            r["original_sha256"], r["size_bytes"], bool(r["changed"])
+        )
+        for r in conn.execute("SELECT * FROM paths WHERE drive_id=?", (drive,))
     }
-    accepted = {  # confirmed as stale in an earlier refresh, and still marked
-        p
-        for p, r in old.items()
-        if r["original_state"] == "changed" and r["original_sha256"] is not None
-    }
-    replaced = {p for p, r in old.items() if p in new and _replaced(r, new[p])}
-    # An edited sidecar is a new claim, so it needs its own confirmation.
-    wrong = sorted((stale - accepted) | (replaced - stale))
+    stale: set[str] = set()  # the sidecar was written for other bytes than the file
+    wrong: list[str] = []  # needs a confirmation
+    for p, rec in new.items():
+        was, described = seen.get(_path_key(p)), first.get(claims[p])
+        marked = was is not None and was.changed
+        if described is not None and (
+            rec.state == "changed" or rec.sha256 not in (None, described)
+        ):
+            stale.add(p)
+            if not marked:
+                wrong.append(p)
+        elif was is not None and _replaced(was, rec):
+            # An edited sidecar is a new claim, so crediting it with a new hash
+            # needs its own confirmation. Without a hash an existing mark stays.
+            if rec.sha256 is not None or not marked:
+                wrong.append(p)
     if wrong and not confirmed:
         raise Refused(
             f"{len(wrong)} original{'s are' if len(wrong) > 1 else ' is'} not the "
-            f"file hashed earlier, first {_display(wrong[0])}. This may be another "
+            f"file hashed earlier, first {_display(min(wrong))}. This may be another "
             "drive or a copy. The old snapshot was kept. Use --confirm-identity only "
             "if you replaced the files. Unchanged sidecars then stay marked as "
-            "describing the earlier file"
+            "describing the earlier file. With --hash, a sidecar that changed too is "
+            "taken as written for the new file, so index that file first"
         )
 
     if drive is not None and drive in known:
@@ -662,17 +689,28 @@ def _replace(
         (drive, label, now, len(found.skipped), len(found.duplicates), bad),
     )
     for rec in new.values():
-        claim = claims[rec.path]
+        claim, key = claims[rec.path], _path_key(rec.path)
+        was = seen.get(key)
+        kept: Seen | None = None
         if rec.path in stale:
-            rec.state, rec.sha256 = "changed", first[claim]
-        elif rec.sha256 is None and claim in own:
-            rec.sha256 = own[claim]  # a refresh without --hash keeps it
-            if rec.path in accepted and rec.state in ("present", "size_unknown"):
-                rec.state = "changed"  # until a hash shows the described file
+            kept = Seen(first[claim], rec.size, True)
+            own[claim] = kept.sha256
+        elif rec.sha256 is not None:  # the same file, a new one or a confirmed one
+            kept = Seen(rec.sha256, rec.size, False)
+            own[claim] = kept.sha256
+        elif was is not None:
+            # Nothing was hashed, so the earlier evidence stays. It is not recorded
+            # as a claim of an edited sidecar, which may describe a new file.
+            sha = first.get(claim, was.sha256)
+            changed = was.changed or sha != was.sha256 or _replaced(was, rec)
+            kept = Seen(sha, rec.size if claim in first else was.size, changed)
+        if kept is not None:
+            seen[key] = kept
+            rec.sha256, rec.size = kept.sha256, kept.size
+            if kept.changed:  # even while missing, until a hash settles it
+                rec.state = "changed"
         if rec.state == "changed":  # a rating of other bytes is not a rating
             rec.rating = rec.rating_source = None
-        if rec.sha256 is not None:
-            own[claim] = rec.sha256
         row = conn.execute(
             "INSERT INTO records VALUES (NULL,?,?,?,?,?,?,?,?,?,?,?)",
             (
@@ -695,6 +733,10 @@ def _replace(
         )
     conn.executemany(
         "INSERT INTO claims VALUES (?,?,?)", [(drive, c, s) for c, s in own.items()]
+    )
+    conn.executemany(
+        "INSERT INTO paths VALUES (?,?,?,?,?)",
+        [(drive, k, *s) for k, s in seen.items()],
     )
     return drive
 
@@ -1027,7 +1069,7 @@ def format_search(r: dict[str, Any]) -> str:
             at = ", ".join(_s(t) for t in hit["sampled_seconds"])
             lines.append(f"    described from frames at {at}, not a match time")
         if hit["original_at_refresh"] == "changed":
-            lines.append("    text of an earlier version, not of the file found there")
+            lines.append("    text of an earlier version, not of the file last found")
         if hit["copied_assessment"]:
             lines.append("    text copied from the group's primary frame")
         for c in hit["same_bytes_at"]:

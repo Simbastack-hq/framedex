@@ -351,6 +351,103 @@ def test_a_sidecar_that_was_ignored_for_a_while_keeps_its_original(
     assert _verify(db, ident, "two.mov", root) == "verified"
 
 
+def _rate(sidecar: Path, rating: str) -> None:
+    text = sidecar.read_text(encoding="utf-8")
+    assert "rating: keep" in text
+    sidecar.write_text(
+        text.replace("rating: keep", f"rating: {rating}"), encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize("gap", [False, True])
+def test_an_edited_sidecar_does_not_drop_the_hash_of_its_path(
+    tmp_path: Path, db: Path, gap: bool
+) -> None:
+    root = _drive(tmp_path)
+    ident = refresh(str(root), str(db), label="A", hash_originals=True)["drive_id"]
+    clip = root / "day/clip0.MOV"
+    sidecar = sidecar_path(clip)
+    clip.write_bytes(b"zz" * 50)  # other bytes, same size
+    if gap:
+        hidden = sidecar.rename(root / ".hidden")
+        assert refresh(str(root), str(db), drive=ident)["records"] == 2
+        assert b"clip0" not in db.read_bytes()  # what is remembered is no text
+        hidden.rename(sidecar)
+    _rate(sidecar, "review")
+    refresh(str(root), str(db), drive=ident)
+    assert _verify(db, ident, "day/clip0.MOV", root) == "different"
+    before = db.read_bytes()
+    with pytest.raises(Refused, match=r"1 original .*day/clip0\.MOV"):
+        refresh(str(root), str(db), drive=ident, hash_originals=True)
+    assert db.read_bytes() == before
+
+    # The refresh without a hash made no claim, so a confirmed one still can.
+    out = refresh(str(root), str(db), drive=ident, hash_originals=True, confirmed=True)
+    assert out["originals"] == {"present": 3}
+    assert _verify(db, ident, "day/clip0.MOV", root) == "verified"
+
+
+@pytest.mark.parametrize("new", [b"zz" * 50, b"another size"])
+@pytest.mark.parametrize("edited", [False, True])
+def test_a_changed_mark_outlives_gaps_edits_and_missing_files(
+    tmp_path: Path, db: Path, new: bytes, edited: bool
+) -> None:
+    root = _drive(tmp_path)
+    ident = refresh(str(root), str(db), label="A", hash_originals=True)["drive_id"]
+    clip = root / "day/clip0.MOV"
+    sidecar = sidecar_path(clip)
+    old = clip.read_bytes()
+    clip.write_bytes(new)
+    refresh(str(root), str(db), drive=ident, hash_originals=True, confirmed=True)
+
+    def still_changed() -> None:
+        out = refresh(str(root), str(db), drive=ident)
+        assert out["originals"] == {"changed": 1, "present": 2}
+        hit = _find(db, "clip0")["results"][0]
+        assert (hit["rating"], hit["rating_source"]) == (None, None)
+
+    hidden = sidecar.rename(root / ".hidden")
+    assert refresh(str(root), str(db), drive=ident)["records"] == 2
+    hidden.rename(sidecar)
+    if edited:
+        _rate(sidecar, "review")
+    still_changed()
+    clip.unlink()
+    still_changed()
+    clip.write_bytes(new)
+    still_changed()
+    assert _verify(db, ident, "day/clip0.MOV", root) == "different"
+
+    # The described original settles it, also for an edited sidecar.
+    clip.write_bytes(old)
+    assert _verify(db, ident, "day/clip0.MOV", root) == "verified"
+    still_changed()
+    out = refresh(str(root), str(db), drive=ident, hash_originals=True)
+    assert out["originals"] == {"present": 3}
+    rating = "review" if edited else "keep"
+    assert _find(db, "clip0")["results"][0]["rating"] == rating
+
+
+def test_a_new_index_replaces_an_original_only_with_a_confirmed_hash(
+    tmp_path: Path, db: Path
+) -> None:
+    root = _drive(tmp_path)
+    ident = refresh(str(root), str(db), label="A", hash_originals=True)["drive_id"]
+    _standard(root, "day/clip0.MOV", b"re-exported", "new cut")
+    with pytest.raises(Refused, match="1 original "):
+        refresh(str(root), str(db), drive=ident)
+    # Confirmed without a hash, there is no new identity to record yet.
+    out = refresh(str(root), str(db), drive=ident, confirmed=True)
+    assert out["originals"] == {"changed": 1, "present": 2}
+    with pytest.raises(Refused, match="1 original "):
+        refresh(str(root), str(db), drive=ident, hash_originals=True)
+    refresh(str(root), str(db), drive=ident, hash_originals=True, confirmed=True)
+    out = refresh(str(root), str(db), drive=ident)
+    assert out["originals"] == {"present": 3}
+    assert _find(db, "new cut", rating="keep")["total"] == 1
+    assert _verify(db, ident, "day/clip0.MOV", root) == "verified"
+
+
 def test_same_names_copies_stale_and_missing_originals(
     tmp_path: Path, db: Path
 ) -> None:

@@ -88,7 +88,7 @@ Requests go to `127.0.0.1` over plain HTTP. Proxy settings, credentials and redi
 
 ## Limits
 
-- Tested with a scripted fake server only. No real model has been run, so ranking quality and speed are unknown.
+- A scripted server covers failure cases. One live local model completed both passes on three synthetic images and moved the third image into first place. Ranking quality and speed on real shoots remain unknown.
 - Reasoning counts toward the reply limit of 8192 tokens. A model that thinks for longer is cut off and reported as an error.
 - Some servers report a file path or an alias as the model name. Pass the exact name the server reports.
 - Both requests go to the same model, so the second can repeat a mistake of the first.

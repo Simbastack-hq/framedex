@@ -233,6 +233,124 @@ def test_wrong_disk_with_the_same_name_cannot_replace_a_snapshot(
         refresh(str(tmp_path / "away"), str(db), label="Again")
 
 
+def _copied(tmp_path: Path) -> tuple[Path, Path]:
+    """Two folders with byte-identical sidecars and equal sizes, other originals."""
+    first, second = tmp_path / "first", tmp_path / "second"
+    for name in ("one.mov", "two.mov"):
+        _standard(first, name, b"A" * 64 + name.encode(), f"heron {name}")
+    shutil.copytree(first, second)
+    for name in ("one.mov", "two.mov"):
+        (second / name).write_bytes(b"B" * 64 + name.encode())
+    return first, second
+
+
+def test_copied_sidecars_never_vouch_for_other_bytes(tmp_path: Path, db: Path) -> None:
+    first, second = _copied(tmp_path)
+    ident = refresh(str(first), str(db), label="A", hash_originals=True)["drive_id"]
+
+    def verdicts() -> tuple[str, str]:
+        return _verify(db, ident, "one.mov", first), _verify(
+            db, ident, "one.mov", second
+        )
+
+    before = db.read_bytes()
+    for target in ({"drive": ident}, {"drive": ident}, {"label": "B"}):
+        with pytest.raises(Refused, match="2 originals"):
+            refresh(str(second), str(db), hash_originals=True, **target)
+    assert db.read_bytes() == before
+    # Without --hash nothing new is known, so the old hash stays and still tells.
+    refresh(str(second), str(db), drive=ident)
+    assert verdicts() == ("verified", "different")
+    with pytest.raises(Refused, match="2 originals"):
+        refresh(str(second), str(db), drive=ident, hash_originals=True)
+
+    # Confirming accepts the folder, not the claim that its text fits. Repeating
+    # the refresh in any form does not wash that away.
+    for hashed, confirmed in (
+        (True, True),
+        (True, False),
+        (False, False),
+        (True, True),
+    ):
+        out = refresh(
+            str(second),
+            str(db),
+            drive=ident,
+            hash_originals=hashed,
+            confirmed=confirmed,
+        )
+        assert out["originals"] == {"changed": 2}
+        assert verdicts() == ("verified", "different")
+    hit = _find(db, "heron")["results"][0]
+    assert (hit["rating"], hit["rating_source"], hit["same_bytes_at"]) == (
+        None,
+        None,
+        [],
+    )
+    assert _find(db, "heron", rating="keep")["total"] == 0
+    assert "earlier version" in catalogue.format_search(_find(db, "heron"))
+
+    # The real originals clear it.
+    out = refresh(str(first), str(db), drive=ident, hash_originals=True)
+    assert out["originals"] == {"present": 2}
+    assert _find(db, "heron", rating="keep")["total"] == 2
+
+
+def test_a_second_copy_with_other_bytes_is_flagged_under_its_own_id(
+    tmp_path: Path, db: Path
+) -> None:
+    first, second = _copied(tmp_path)
+    one = refresh(str(first), str(db), label="A", hash_originals=True)["drive_id"]
+    two = refresh(str(second), str(db), label="B", hash_originals=True, confirmed=True)[
+        "drive_id"
+    ]
+    assert _verify(db, two, "one.mov", second) == "different"
+    assert main(["purge", "--db", str(db), "--drive", one]) == 0
+    out = refresh(str(second), str(db), drive=two, hash_originals=True)
+    assert out["originals"] == {"changed": 2}
+
+
+def test_one_replaced_original_is_refused_although_the_rest_match(
+    tmp_path: Path, db: Path
+) -> None:
+    root = _drive(tmp_path)
+    ident = refresh(str(root), str(db), label="A", hash_originals=True)["drive_id"]
+    clip = root / "day/clip0.MOV"
+    clip.write_bytes(b"zz" * 50)
+    with pytest.raises(Refused, match=r"1 original .*day/clip0\.MOV"):
+        refresh(str(root), str(db), drive=ident, hash_originals=True)
+    out = refresh(str(root), str(db), drive=ident, hash_originals=True, confirmed=True)
+    assert out["originals"] == {"changed": 1, "present": 2}
+
+    # Indexing the new bytes writes a sidecar that can describe them. An edited
+    # copy of the old one looks the same from here, so it is confirmed once.
+    _standard(root, "day/clip0.MOV", b"zz" * 50, "re-export")
+    with pytest.raises(Refused, match="1 original "):
+        refresh(str(root), str(db), drive=ident, hash_originals=True)
+    refresh(str(root), str(db), drive=ident, hash_originals=True, confirmed=True)
+    out = refresh(str(root), str(db), drive=ident, hash_originals=True)
+    assert out["originals"] == {"present": 3}
+    assert _verify(db, ident, "day/clip0.MOV", root) == "verified"
+
+
+def test_a_sidecar_that_was_ignored_for_a_while_keeps_its_original(
+    tmp_path: Path, db: Path
+) -> None:
+    root, _ = _copied(tmp_path)
+    ident = refresh(str(root), str(db), label="A", hash_originals=True)["drive_id"]
+    sidecar = sidecar_path(root / "one.mov")
+    hidden = sidecar.rename(root / ".hidden")
+    out = refresh(str(root), str(db), drive=ident, hash_originals=True)
+    assert out["records"] == 1
+    hidden.rename(sidecar)
+    (root / "one.mov").write_bytes(b"C" * 64 + b"one.mov")
+    with pytest.raises(Refused, match="1 original "):
+        refresh(str(root), str(db), drive=ident, hash_originals=True)
+    refresh(str(root), str(db), drive=ident, hash_originals=True, confirmed=True)
+    assert _verify(db, ident, "one.mov", root) == "different"
+    assert _verify(db, ident, "two.mov", root) == "verified"
+
+
 def test_same_names_copies_stale_and_missing_originals(
     tmp_path: Path, db: Path
 ) -> None:

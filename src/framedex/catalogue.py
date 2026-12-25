@@ -67,7 +67,7 @@ from framedex.parsing import (
 from framedex.pipeline import SIDECAR_SUFFIX, split_frontmatter
 
 APPLICATION_ID = 0x46445843  # "FDXC" in the SQLite header, marks our own files
-SCHEMA_VERSION = 1  # SQLite user_version; any other version is refused
+SCHEMA_VERSION = 2  # SQLite user_version; any other version is refused
 DEFAULT_MAX_MIB = 64  # default size limit of the whole catalogue file
 DEFAULT_LIMIT = 50  # search results shown
 MAX_SIDECAR_BYTES = 1024 * 1024  # a larger sidecar is skipped and reported
@@ -98,13 +98,18 @@ CREATE TABLE evidence (
   kind TEXT NOT NULL, start_s REAL, end_s REAL, text TEXT NOT NULL
 );
 CREATE INDEX evidence_record ON evidence(record_id);
+CREATE TABLE claims (
+  drive_id TEXT NOT NULL REFERENCES drives(id) ON DELETE CASCADE,
+  claim TEXT NOT NULL, original_sha256 TEXT NOT NULL,
+  PRIMARY KEY (drive_id, claim)
+) WITHOUT ROWID;
 """
 
 # "[SPEAKER_00] (00:01:05) text", the transcript line fdx writes.
 _BLOCK = re.compile(r"(?:(?:\[[^\]]*\] )?\((\d+):([0-5]\d):([0-5]\d)\) )?(.+)")
 
 VERDICTS = {
-    "verified": "same bytes as the original hashed for this snapshot",
+    "verified": "same bytes as the original hashed for this record",
     "different": "NOT the catalogued original, its size or content differs",
     "size_only": "NOT verified, only the size matches and no hash was recorded",
     "unknown": "NOT verified, a file is there but no size or hash was recorded",
@@ -561,6 +566,24 @@ def _agreement(old: dict[str, sqlite3.Row], new: dict[str, Record]) -> int:
     )
 
 
+def _claim(rec: Record) -> str:
+    """Names "this sidecar at this path" without storing either. The catalogue
+    remembers the first original hashed for it, until the drive is purged, so a
+    copied, returning or repeatedly refreshed sidecar never vouches for others."""
+    return hashlib.sha256(f"{rec.sidecar_sha}/{rec.path}".encode()).hexdigest()
+
+
+def _replaced(was: sqlite3.Row, rec: Record) -> bool:
+    """Whether the file now at this path is not the one hashed earlier."""
+    if was["original_sha256"] is None:
+        return False
+    if rec.sha256 is not None:
+        return bool(rec.sha256 != was["original_sha256"])
+    return rec.state == "changed" or (
+        rec.state == "present" and was["size_bytes"] not in (None, rec.size)
+    )
+
+
 def _records_of(conn: sqlite3.Connection, drive: str) -> dict[str, sqlite3.Row]:
     rows = conn.execute("SELECT * FROM records WHERE drive_id=?", (drive,))
     return {r["relative_path"]: r for r in rows}
@@ -579,6 +602,42 @@ def _replace(
     old: dict[str, sqlite3.Row] = {}
     if drive is not None and drive in known:
         old = _records_of(conn, drive)
+    elif label is None:
+        raise Refused("a new drive needs --label")
+
+    # The first original hashed for each sidecar, here (own) or on any drive.
+    own: dict[str, str] = {}
+    first: dict[str, str] = {}
+    for owner, claim, sha in conn.execute("SELECT * FROM claims"):
+        first.setdefault(claim, sha)
+        if owner == drive:
+            own[claim] = sha
+    first |= own
+    claims = {p: _claim(r) for p, r in new.items()}
+    stale = {  # the sidecar was written for other bytes than the file here
+        p
+        for p, r in new.items()
+        if claims[p] in first
+        and (r.state == "changed" or r.sha256 not in (None, first[claims[p]]))
+    }
+    accepted = {  # confirmed as stale in an earlier refresh, and still marked
+        p
+        for p, r in old.items()
+        if r["original_state"] == "changed" and r["original_sha256"] is not None
+    }
+    replaced = {p for p, r in old.items() if p in new and _replaced(r, new[p])}
+    # An edited sidecar is a new claim, so it needs its own confirmation.
+    wrong = sorted((stale - accepted) | (replaced - stale))
+    if wrong and not confirmed:
+        raise Refused(
+            f"{len(wrong)} original{'s are' if len(wrong) > 1 else ' is'} not the "
+            f"file hashed earlier, first {_display(wrong[0])}. This may be another "
+            "drive or a copy. The old snapshot was kept. Use --confirm-identity only "
+            "if you replaced the files. Unchanged sidecars then stay marked as "
+            "describing the earlier file"
+        )
+
+    if drive is not None and drive in known:
         if not confirmed and _agreement(old, new) * 2 < len(old):
             raise Refused(
                 f"only {_agreement(old, new)} of {len(old)} catalogued records match "
@@ -586,8 +645,6 @@ def _replace(
                 "Use --confirm-identity if it is the right one"
             )
         label = label or known[drive]
-    elif label is None:
-        raise Refused("a new drive needs --label")
     elif not confirmed:
         for other in known:
             theirs = _records_of(conn, other)
@@ -605,14 +662,17 @@ def _replace(
         (drive, label, now, len(found.skipped), len(found.duplicates), bad),
     )
     for rec in new.values():
-        was = old.get(rec.path)
-        if (
-            rec.sha256 is None
-            and rec.state != "changed"
-            and was is not None
-            and was["sidecar_sha256"] == rec.sidecar_sha
-        ):
-            rec.sha256 = was["original_sha256"]  # a refresh without --hash keeps it
+        claim = claims[rec.path]
+        if rec.path in stale:
+            rec.state, rec.sha256 = "changed", first[claim]
+        elif rec.sha256 is None and claim in own:
+            rec.sha256 = own[claim]  # a refresh without --hash keeps it
+            if rec.path in accepted and rec.state in ("present", "size_unknown"):
+                rec.state = "changed"  # until a hash shows the described file
+        if rec.state == "changed":  # a rating of other bytes is not a rating
+            rec.rating = rec.rating_source = None
+        if rec.sha256 is not None:
+            own[claim] = rec.sha256
         row = conn.execute(
             "INSERT INTO records VALUES (NULL,?,?,?,?,?,?,?,?,?,?,?)",
             (
@@ -633,6 +693,9 @@ def _replace(
             "INSERT INTO evidence VALUES (NULL,?,?,?,?,?)",
             [(row, *e) for e in rec.evidence],
         )
+    conn.executemany(
+        "INSERT INTO claims VALUES (?,?,?)", [(drive, c, s) for c, s in own.items()]
+    )
     return drive
 
 
@@ -861,10 +924,12 @@ def search(
         total += 1
         if len(results) >= limit:
             continue
+        # A changed record keeps the hash of the file it describes, not the one there.
         copies = conn.execute(
             "SELECT drive_id, relative_path FROM records "
-            "WHERE original_sha256=? AND id<>? ORDER BY drive_id, relative_path",
-            (r["original_sha256"], r["id"]),
+            "WHERE original_sha256=? AND id<>? AND 'changed' NOT IN (original_state, ?) "
+            "ORDER BY drive_id, relative_path",
+            (r["original_sha256"], r["id"], r["original_state"]),
         )
         results.append(
             {
@@ -961,6 +1026,8 @@ def format_search(r: dict[str, Any]) -> str:
         if hit["sampled_seconds"]:
             at = ", ".join(_s(t) for t in hit["sampled_seconds"])
             lines.append(f"    described from frames at {at}, not a match time")
+        if hit["original_at_refresh"] == "changed":
+            lines.append("    text of an earlier version, not of the file found there")
         if hit["copied_assessment"]:
             lines.append("    text copied from the group's primary frame")
         for c in hit["same_bytes_at"]:
@@ -998,7 +1065,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--confirm-identity",
         action="store_true",
-        help="go ahead although the content suggests another drive",
+        help="go ahead although the content suggests another drive. Never makes an "
+        "unchanged sidecar describe a changed original",
     )
     p.add_argument(
         "--max-mib",

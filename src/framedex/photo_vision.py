@@ -26,6 +26,7 @@ from typing import Any
 
 HOST = "127.0.0.1"  # the only address this module ever talks to
 CHAT_PATH = "/v1/chat/completions"  # OpenAI-compatible chat endpoint
+PORT = 8077  # default port of the local model server
 MAX_FRAMES = 8  # most previews in one comparison
 MAX_TOKENS = 8192  # reply limit per request, reasoning included
 TIMEOUT_SEC = 600  # per request, long because local reasoning is slow
@@ -75,13 +76,21 @@ class VisionError(RuntimeError):
     """The vision review did not happen. The message is safe to show."""
 
 
+def check_target(model: str, port: int) -> None:
+    """Refuse an unusable model name or port. Contacts nothing."""
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise VisionError("the port must be between 1 and 65535")
+    if not isinstance(model, str) or not model.strip():
+        raise VisionError("name the local vision model to use")
+
+
 def refine(
     previews: dict[str, bytes],
     ranked: list[dict[str, Any]],
     budget: int,
     *,
     model: str,
-    port: int = 8077,
+    port: int = PORT,
 ) -> list[dict[str, Any]]:
     """Reorder the strongest frames of ranked after two local vision passes.
 
@@ -91,10 +100,7 @@ def refine(
     Raises VisionError if anything at all goes wrong."""
     if type(budget) is not int or budget < 1:
         raise VisionError("the budget must be a whole number of at least 1")
-    if type(port) is not int or not 1 <= port <= 65535:
-        raise VisionError("the port must be between 1 and 65535")
-    if not isinstance(model, str) or not model.strip():
-        raise VisionError("name the local vision model to use")
+    check_target(model, port)
     ids = [frame.get("id") for frame in ranked]
     if not all(isinstance(i, str) and i for i in ids) or len(set(ids)) != len(ids):
         raise VisionError("every ranked frame needs its own id")

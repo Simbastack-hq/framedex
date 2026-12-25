@@ -7,7 +7,11 @@ Experimental and unreleased. Run it from a source checkout:
 
 Open index.html in the new folder. It is the contact sheet with this shoot
 already loaded: small upright previews, a suggested first pass and every other
-photo one view away.
+photo one view away. The same suggestions and an equally long list of the
+sharpest photos are frozen in lists.json for `framedex.cull_trial score`.
+
+With --model NAME one vision model already running on this computer looks at the
+first few ranked previews and reorders them, see framedex.photo_vision.
 
 Guarantees, in order of importance:
 - originals are only read, never written, moved or renamed
@@ -15,7 +19,10 @@ Guarantees, in order of importance:
 - the output folder must be new and outside the source. index.html is written
   last, and a run that fails or is interrupted removes the folder it made
 - every folder entry is on the sheet or listed with the reason it is not
-- preview bytes stay under a budget, and no server, network or model is used
+- preview bytes stay under a budget
+- no server, network or model is used without --model. With it, a run makes at
+  most two requests to 127.0.0.1, and a failed one ends the run without a page
+- ratings, sidecars and picks are never read, so the frozen lists are blind
 """
 
 from __future__ import annotations
@@ -31,12 +38,12 @@ import stat
 import sys
 import tempfile
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from framedex import cull, cull_previews, images
+from framedex import cull, cull_previews, images, photo_rank, photo_vision
 from framedex.cull_previews import PREVIEW_LONG_EDGE, PREVIEW_QUALITY, UsageError
 from framedex.grouping import pair_raw_jpeg
 
@@ -47,14 +54,12 @@ MAX_REASON = 300  # longest ranking text shown on a card, in characters
 MAX_LISTED = 20  # left-out names printed per reason, the page lists them all
 TEMPLATE = Path(__file__).resolve().parents[2] / "tools" / "contact-sheet.html"
 SLOT = '<script type="application/json" id="fdx-shoot"></script>'
-CSP = "img-src blob: data:;"  # the generated page may also draw its own previews
+CSP = "img-src blob: data:;"
+# The generated page also draws its own previews. A page opened from disk has no
+# origin that 'self' must match, so the file scheme is named as well.
+PAGE_CSP = "img-src blob: data: 'self' file:;"
 
-Ranking = Sequence[Mapping[str, Any]]  # rows of id, reason, sharpness, scene
-Ranker = Callable[[dict[str, bytes], int], Ranking]
-# The place for an optional local vision pass. It gets the previews, the checked
-# ranking and the budget, and returns every row again in its own order. It must
-# handle its own model failures: anything it raises ends the run.
-Refiner = Callable[[dict[str, bytes], Ranking, int], Ranking]
+Ranking = Sequence[Mapping[str, Any]]  # rows of id, reason, sharpness, scene, vision
 
 
 class ShootError(Exception):
@@ -84,6 +89,13 @@ class Result:
     frames: int
     suggested: int
     gaps: list[dict[str, str]]
+    compared: int = 0  # photos the local vision model looked at
+
+
+def _frame_id(n: int) -> str:
+    """Opaque id of the nth photo file in name order. Five digits, so ids sort
+    like the names and break ties the same way in every list."""
+    return f"f{n:05d}"
 
 
 def scan(source: Path) -> tuple[list[str], list[dict[str, str]]]:
@@ -175,7 +187,8 @@ def make_previews(
         if data is None:
             gaps.append({"id": str(path), "reason": reason})
             continue
-        frame = Frame(f"f{n:04d}", path, size, data, hashlib.sha256(data).hexdigest())
+        sha = hashlib.sha256(data).hexdigest()
+        frame = Frame(_frame_id(n), path, size, data, sha)
         cull_previews._write_new(folder / f"{frame.preview_name}.jpg", data)
         used += len(data)
         frames.append(frame)
@@ -192,6 +205,7 @@ def check_ranking(rows: Ranking, ids: list[str]) -> list[dict[str, Any]]:
                 "reason": str(r["reason"])[:MAX_REASON],
                 "sharpness": float(r["sharpness"]),
                 "scene": str(r["scene"])[:MAX_REASON],
+                "vision": r.get("vision"),
             }
             for r in rows
         ]
@@ -203,6 +217,35 @@ def check_ranking(rows: Ranking, ids: list[str]) -> list[dict[str, Any]]:
     if not all(math.isfinite(r["sharpness"]) for r in out):
         raise ShootError("the ranking returned a sharpness that is not finite")
     return out
+
+
+def _evidence(row: dict[str, Any]) -> list[str]:
+    """The lines on a card. The page shows the first one without opening it."""
+    lines = [
+        row["reason"] or "No reason given",
+        f"visual scene: {row['scene']}",
+        f"sharpness: {row['sharpness']:.4g}",
+    ]
+    if seen := row["vision"]:
+        lines.insert(0, f"Local model: {seen['note']}")
+        lines.append(
+            f"{seen['model'][:MAX_REASON]} compared {seen['compared']} photos, "
+            f"this one was number {seen['baseline_rank']} before"
+        )
+    return lines
+
+
+def freeze_lists(
+    ranked: list[dict[str, Any]], budget: int, unseen: list[str]
+) -> dict[str, Any]:
+    """The `framedex-cull-trial-lists/1` document for these suggestions, under
+    the ids of frames.json. `unseen` holds the stacks without any preview. They
+    join the pool, so a pick among them counts as missed by both lists."""
+    lists, key = photo_rank.freeze_trial(ranked, budget)
+    for name in ("pool", "suggested", "sharpness"):
+        lists[name] = [key[i] for i in lists[name]]
+    lists["pool"] = sorted([*lists["pool"], *unseen])
+    return lists
 
 
 def build_manifest(
@@ -231,11 +274,7 @@ def build_manifest(
                 if len(stack) > 1
                 else None,
                 "alternates": [str(f.path) for f in stack[1:]],
-                "evidence": [
-                    row["reason"] or "No reason given",
-                    f"visual scene: {row['scene']}",
-                    f"sharpness: {row['sharpness']:.4g}",
-                ],
+                "evidence": _evidence(row),
                 "rank": rank,
             }
         )
@@ -276,16 +315,7 @@ def render_page(template: str, payload: dict[str, Any]) -> str:
     a single '<', so no file name can close the script block or add markup."""
     data = json.dumps(payload, allow_nan=False, separators=(",", ":"))
     slot = SLOT.replace("></", ">" + data.replace("<", "\\u003c") + "</")
-    return template.replace(CSP, "img-src blob: data: 'self';").replace(SLOT, slot)
-
-
-def _load_ranker() -> Ranker:
-    try:
-        from framedex.photo_rank import rank
-    except ImportError as e:
-        raise UsageError(f"the photo ranking is not available ({e})") from e
-    ranker: Ranker = rank
-    return ranker
+    return template.replace(CSP, PAGE_CSP).replace(SLOT, slot)
 
 
 def _write_json(path: Path, doc: dict[str, Any]) -> None:
@@ -301,8 +331,8 @@ def _fill(
     budget: int | None,
     max_bytes: int,
     template: str,
-    rank: Ranker,
-    refine: Refiner | None,
+    model: str | None,
+    port: int,
 ) -> Result:
     folder = output / "previews"
     folder.mkdir()
@@ -314,14 +344,45 @@ def _fill(
             + ", ".join(f"{k} {v}" for k, v in sorted(reasons.items()))
         )
     by_path = {f.path: f for f in frames}
-    stacks = [[by_path[p] for p in unit.files] for unit in pair_raw_jpeg(list(by_path))]
+    ids = {source / name: _frame_id(n) for n, name in enumerate(names, 1)}
+    left_out = {g["id"]: g["reason"] for g in gaps}
+    stacks: list[list[Frame]] = []
+    unseen: list[str] = []
+    rows: list[dict[str, Any]] = []  # the private map from ids to originals
+    for unit in pair_raw_jpeg(list(ids)):
+        stack = [by_path[p] for p in unit.files if p in by_path]
+        lead = stack[0].id if stack else ids[unit.files[0]]
+        if stack:
+            stacks.append(stack)
+        else:
+            unseen.append(lead)
+        for p in unit.files:
+            row = {"id": ids[p], "stack": lead, "path": str(p)}
+            if f := by_path.get(p):
+                rows.append({**row, "bytes": f.size, "preview_sha256": f.sha256})
+            else:
+                rows.append({**row, "left_out": left_out[str(p)]})
+
     # A RAW + JPEG pair is one moment, so only its leader is ranked.
     previews = {stack[0].id: stack[0].preview for stack in stacks}
     count = budget or math.ceil(len(stacks) * SUGGESTED_SHARE)
-    count = min(count, len(stacks))
-    ranked = check_ranking(rank(previews, count), list(previews))
-    if refine is not None:
-        ranked = check_ranking(refine(previews, ranked, count), list(previews))
+    # The budget only words some reasons as "listed because the budget has room".
+    # That could turn false once a model reorders, so it is then left at 1.
+    ranked = check_ranking(
+        photo_rank.rank(previews, count if model is None else 1), list(previews)
+    )
+    # An unscored preview is never suggested. It stays last and under All.
+    scored = {
+        r["id"]: previews[r["id"]]
+        for r in ranked
+        if not r["scene"].startswith(photo_rank.UNREADABLE)
+    }
+    count = min(count, len(scored))
+    if model is not None:
+        refined = photo_vision.refine(
+            scored, ranked, photo_vision.MAX_FRAMES, model=model, port=port
+        )
+        ranked = check_ranking(refined, list(previews))
 
     manifest = build_manifest(stacks, ranked, count, gaps)
     _write_json(
@@ -329,22 +390,10 @@ def _fill(
         {"format": "framedex-shoot-ranking/1", "budget": count, "ranked": ranked},
     )
     _write_json(
-        output / "frames.json",
-        {
-            "format": "framedex-shoot-frames/1",
-            "frames": [
-                {
-                    "id": f.id,
-                    "stack": stack[0].id,
-                    "path": str(f.path),
-                    "bytes": f.size,
-                    "preview_sha256": f.sha256,
-                }
-                for stack in stacks
-                for f in stack
-            ],
-        },
+        output / "frames.json", {"format": "framedex-shoot-frames/1", "frames": rows}
     )
+    if count:  # a trial needs at least one suggestion
+        _write_json(output / "lists.json", freeze_lists(ranked, count, unseen))
     payload = {
         "name": source.name,
         "manifest": manifest,
@@ -352,7 +401,8 @@ def _fill(
     }
     index = output / "index.html"
     cull_previews._write_new(index, render_page(template, payload).encode("utf-8"))
-    return Result(index, len(stacks), len(frames), count, manifest["gaps"])
+    compared = sum(r["vision"] is not None for r in ranked)
+    return Result(index, len(stacks), len(frames), count, manifest["gaps"], compared)
 
 
 def run(
@@ -360,15 +410,20 @@ def run(
     output: Path,
     budget: int | None = None,
     max_mib: int = cull_previews.DEFAULT_MAX_MIB,
-    refine: Refiner | None = None,
+    model: str | None = None,
+    port: int = photo_vision.PORT,
 ) -> Result:
     """Make the review folder. Raises UsageError before anything is written and
-    ShootError or OSError after removing the folder it made."""
+    ShootError, VisionError or OSError after removing the folder it made."""
     if max_mib < 1 or (budget is not None and budget < 1):
         raise UsageError("--max-mib and --budget must be at least 1")
+    if model is not None:
+        try:
+            photo_vision.check_target(model, port)
+        except photo_vision.VisionError as e:
+            raise UsageError(str(e)) from e
     source = cull_previews.check_source(source)
     cull_previews._require_pillow()
-    rank = _load_ranker()
     template = read_template(TEMPLATE)
     names, gaps = scan(source)
     if not names:
@@ -387,8 +442,8 @@ def run(
             budget,
             max_mib * 1024 * 1024,
             template,
-            rank,
-            refine,
+            model,
+            port,
         )
     except BaseException:  # Ctrl-C too. The folder is new and holds only our files
         shutil.rmtree(output, ignore_errors=True)
@@ -402,6 +457,8 @@ def format_result(result: Result) -> str:
         f"({result.frames} photo files, RAW + JPEG pairs stacked)",
         f"Not on the sheet: {len(result.gaps)}",
     ]
+    if result.compared:
+        lines.insert(2, f"The local model reordered the first {result.compared}")
     by_reason: dict[str, list[str]] = {}
     for g in result.gaps:
         by_reason.setdefault(g["reason"], []).append(Path(g["id"]).name)
@@ -434,19 +491,41 @@ def main(argv: list[str] | None = None) -> int:
         default=cull_previews.DEFAULT_MAX_MIB,
         help="budget for all previews together, in MiB (default %(default)s)",
     )
+    parser.add_argument(
+        "--model",
+        help="let this vision model, already served on 127.0.0.1, reorder the first "
+        f"{photo_vision.MAX_FRAMES} photos. Off by default",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        help=f"port of that server (default {photo_vision.PORT}), only with --model",
+    )
     args = parser.parse_args(argv)
     try:
-        result = run(args.source, args.output, args.budget, args.max_mib)
+        if args.port is not None and args.model is None:
+            raise UsageError("--port needs --model")
+        port = photo_vision.PORT if args.port is None else args.port
+        result = run(
+            args.source, args.output, args.budget, args.max_mib, args.model, port
+        )
     except UsageError as e:
         print(f"shoot: {e}", file=sys.stderr)
         return 2
-    except (ShootError, OSError, KeyboardInterrupt) as e:
+    except (
+        ShootError,
+        photo_vision.VisionError,
+        OSError,
+        KeyboardInterrupt,
+    ) as e:
         what = "interrupted" if isinstance(e, KeyboardInterrupt) else str(e)
         if isinstance(e, OSError):
             what = f"a file operation failed ({e.strerror})"
         left = os.path.lexists(args.output)
         kept = "A partial folder is left, delete it" if left else "Nothing was kept"
-        print(f"shoot: {what}. {kept}", file=sys.stderr)
+        if isinstance(e, photo_vision.VisionError):
+            kept += ". Run again without --model for the ranking alone"
+        print(f"shoot: {what}\n{kept}", file=sys.stderr)
         return 130 if isinstance(e, KeyboardInterrupt) else 1
     print(format_result(result))
     return 0

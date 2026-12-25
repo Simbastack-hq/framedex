@@ -2,7 +2,7 @@
 
 Experimental and unreleased. Run it from source. The output may change.
 
-`framedex.photo_vision.refine` is an optional step after a shoot has been ranked. It shows the strongest few frames to one vision model running on your own computer and lets that model reorder them. It is a function for other tools to call. It has no command of its own.
+`framedex.photo_vision.refine` is an optional step after a shoot has been ranked. It shows the strongest few frames to one vision model running on your own computer and lets that model reorder them. [`python -m framedex.shoot`](shoot.md#a-local-vision-pass) runs it when you add `--model NAME`, and never otherwise. It has no command of its own.
 
 The result is a suggestion. A model's opinion is not your taste, and you still make the final pick.
 
@@ -33,11 +33,11 @@ for frame in reviewed:
         print(frame["id"], f"was {vision['baseline_rank']}:", vision["note"])
 ```
 
-Tell the person when you fall back, as above. The function never does it for you.
+Tell the person when you fall back, as above. The function never does it for you. `framedex.shoot` does not fall back. It stops without a page.
 
 ## What is compared
 
-The first `budget` frames that have a preview, and never more than 8. `budget` counts frames to look at, not frames to keep. To let the model swap a frame into a final set of 4, pass a budget above 4.
+The first `budget` frames that have a preview, and never more than 8. `budget` counts frames to look at, not frames to keep. To let the model swap a frame into a final set of 4, pass a budget above 4. `framedex.shoot` always passes 8.
 
 Two requests are made, one after the other.
 

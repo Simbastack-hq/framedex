@@ -1,22 +1,24 @@
 """Tests for framedex.shoot. Hermetic: synthetic pictures in tmp_path, exiftool
-is replaced, and the ranking module is a stand-in."""
+is replaced and no socket is opened. The ranking is a stand-in unless a test asks
+for the real one."""
 
 from __future__ import annotations
 
+import base64
 import io
 import json
-import sys
-import types
+import random
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from framedex import cull_previews, darktable, images, shoot
+from framedex import cull_previews, cull_trial, darktable, images, photo_rank, shoot
 
 Image = pytest.importorskip("PIL.Image")
 
 ORIENTATION = cull_previews.EXIF_ORIENTATION_TAG
+REAL_RANK = photo_rank.rank
 
 
 def _picture(
@@ -35,11 +37,14 @@ def _rank(previews: dict[str, bytes], budget: int) -> list[dict[str, Any]]:
     ]
 
 
+def _no_connection(*_: Any, **__: Any) -> Any:
+    raise AssertionError("a connection was opened without --model")
+
+
 @pytest.fixture(autouse=True)
 def _tools(monkeypatch: pytest.MonkeyPatch) -> None:
-    ranker = types.ModuleType("framedex.photo_rank")
-    ranker.rank = _rank  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "framedex.photo_rank", ranker)
+    monkeypatch.setattr(photo_rank, "rank", _rank)
+    monkeypatch.setattr("http.client.HTTPConnection", _no_connection)
     monkeypatch.setattr("framedex.shoot.shutil.which", lambda _: "/usr/bin/exiftool")
 
     def extract(raw: Path, tmp: Path) -> Path | None:
@@ -129,7 +134,7 @@ def test_one_folder_becomes_a_loaded_page(src: Path, tmp_path: Path) -> None:
     }
     leaders = [frames[r["id"]]["path"] for r in ranking["ranked"]]
     assert leaders[:2] == manifest["suggested"]
-    assert "img-src blob: data: 'self';" in result.index.read_text(encoding="utf-8")
+    assert shoot.PAGE_CSP in result.index.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("name", ["turned.jpg", "turned.png"])
@@ -202,18 +207,213 @@ def test_preview_bytes_stay_under_the_budget(
     assert "--max-mib" in shoot.format_result(result)
 
 
-def test_refine_reorders_before_rendering(src: Path, tmp_path: Path) -> None:
-    for n in range(3):
-        _picture(src / f"{n}.jpg")
+def _view(path: Path, seed: int, size: tuple[int, int] = (240, 160)) -> Path:
+    """A made-up place of random blocks, so the real ranking has detail to read."""
+    rng = random.Random(seed)
+    im = Image.new("RGB", size, tuple(rng.randrange(256) for _ in range(3)))
+    for _ in range(30):
+        x, y = rng.randrange(size[0]), rng.randrange(size[1])
+        color = tuple(rng.randrange(256) for _ in range(3))
+        im.paste(color, (x, y, x + rng.randrange(8, 60), y + 30))
+    im.save(path, "JPEG", quality=90)
+    return path
 
-    def refine(previews: Any, ranked: Any, budget: int) -> Any:
-        assert (sorted(previews), budget) == (["f0001", "f0002", "f0003"], 1)
-        return [{**r, "reason": "seen"} for r in reversed(ranked)]
 
-    result = shoot.run(src, tmp_path / "out", refine=refine)
+def _load(path: Path) -> Any:
+    return json.loads(path.read_text(encoding="ascii"))
+
+
+@pytest.mark.parametrize("budget", [3, 99])
+def test_the_frozen_lists_are_what_the_page_suggests_and_score(
+    src: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    budget: int,
+) -> None:
+    monkeypatch.setattr(photo_rank, "rank", REAL_RANK)
+    for n in range(4):
+        _view(src / f"IMG_{n}.JPG", n)
+    (src / "IMG_4.JPG").write_bytes((src / "IMG_0.JPG").read_bytes())  # a tie
+    (src / "IMG_1.CR3").write_bytes(b"RAW" + (src / "IMG_1.JPG").read_bytes())
+    (src / "IMG_2.CR3").write_bytes(b"RAW")  # only its JPEG can be shown
+    (src / "IMG_8.JPG").write_bytes(b"\xff\xd8\xff broken")
+    _view(src / "IMG_9.JPG", 9, (800, 8))  # shown, but too thin to score
+    (src / "IMG_0.xmp").write_text("<xmp:Rating>5</xmp:Rating>")
+
+    out = tmp_path / "out"
+    assert shoot.main([str(src), "--output", str(out), "--budget", str(budget)]) == 0
+    manifest = _payload(out / "index.html")["manifest"]
+    lists = _load(out / "lists.json")
+    frames = {f["id"]: f for f in _load(out / "frames.json")["frames"]}
+    id_of = {Path(f["path"]).name: i for i, f in frames.items()}
+
+    count = min(budget, 5)  # the thin photo and the broken one fill no place
+    assert [frames[i]["path"] for i in lists["suggested"]] == manifest["suggested"]
+    assert len(lists["suggested"]) == len(lists["sharpness"]) == count
+    assert len(manifest["sheet"]["photos"]) == 6  # the thin photo is under All
+    # Each moment is in the pool once: a pair under its lead, a failed photo too.
+    assert {Path(frames[i]["path"]).name for i in lists["pool"]} == {
+        "IMG_0.JPG",
+        "IMG_1.CR3",
+        "IMG_2.JPG",
+        "IMG_3.JPG",
+        "IMG_4.JPG",
+        "IMG_8.JPG",
+        "IMG_9.JPG",
+    }
+    assert frames[id_of["IMG_1.JPG"]]["stack"] == id_of["IMG_1.CR3"]
+    assert frames[id_of["IMG_2.CR3"]]["stack"] == id_of["IMG_2.JPG"]
+    assert frames[id_of["IMG_8.JPG"]]["left_out"] == "preview_failed"
+    for name in ("lists.json", "ranking.json"):
+        assert "IMG_" not in (out / name).read_text()
+
+    # Picks arrive only now, through the unchanged scorer.
+    picks = [lists["suggested"][0], id_of["IMG_8.JPG"]]
+    scenes = {"s": {"frames": lists["pool"], "picks": picks}}
+    doc = json.dumps({"format": cull_trial.PICKS_FORMAT, "scenes": scenes})
+    monkeypatch.setattr("sys.stdin", io.StringIO(doc))
+    capsys.readouterr()
+    assert cull_trial.main(["score", str(out / "lists.json")]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["budget"] == count
+    assert report["suggested"]["hits"] == picks[:1]
+    for arm in cull_trial.ARMS:
+        assert id_of["IMG_8.JPG"] in report[arm]["missed_picks"]
+
+
+def test_a_folder_without_a_scorable_photo_suggests_nothing(
+    src: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(photo_rank, "rank", REAL_RANK)
+    _view(src / "thin.jpg", 1, (800, 8))
+    result = shoot.run(src, tmp_path / "out")
     manifest = _payload(result.index)["manifest"]
-    assert _names(manifest["suggested"]) == ["0.jpg"]
-    assert manifest["sheet"]["photos"][0]["evidence"][0] == "seen"
+    darktable.check_manifest(manifest)
+    assert (result.frames, manifest["suggested"]) == (1, [])
+    assert not (tmp_path / "out/lists.json").exists()
+
+
+class _Server:
+    """Answers every request with the labels in reverse order, or fails."""
+
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+        self.calls: list[tuple[Any, ...]] = []
+
+    def __call__(self, host: str, port: int, timeout: float) -> Any:
+        server = self
+
+        class Connection:
+            def request(
+                self, method: str, path: str, body: bytes, headers: Any
+            ) -> None:
+                server.calls.append((host, port, path, headers, json.loads(body)))
+                if server.error:
+                    raise server.error
+
+            def getresponse(self) -> Any:
+                count = len(_sent(server.calls[-1]))
+                ranking = [
+                    {"image": n, "why": f"note {n}"} for n in range(count, 0, -1)
+                ]
+                message = {"content": json.dumps({"ranking": ranking})}
+                choice = {"finish_reason": "stop", "message": message}
+                reply = {"model": "local-vision", "choices": [choice]}
+                stream = io.BytesIO(json.dumps(reply).encode())
+                stream.status = 200  # type: ignore[attr-defined]
+                return stream
+
+            def close(self) -> None:
+                pass
+
+        return Connection()
+
+
+def _sent(call: tuple[Any, ...]) -> list[bytes]:
+    parts = call[4]["messages"][0]["content"]
+    urls = [p["image_url"]["url"] for p in parts if p["type"] == "image_url"]
+    return [base64.b64decode(u.split(",", 1)[1]) for u in urls]
+
+
+def test_a_named_local_model_reorders_the_page_and_the_frozen_list(
+    src: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(photo_rank, "rank", REAL_RANK)
+    for n in range(10):
+        _view(src / f"SECRET_{n}.JPG", n)
+    _view(src / "SECRET_thin.JPG", 99, (800, 8))
+    plain = tmp_path / "plain"
+    assert shoot.main([str(src), "--output", str(plain), "--budget", "4"]) == 0
+
+    server = _Server()
+    monkeypatch.setattr("http.client.HTTPConnection", server)
+    for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "HF_TOKEN"):
+        monkeypatch.setenv(name, "SECRET-key")
+    for name in ("http_proxy", "HTTP_PROXY", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://SECRET-proxy:1")
+    out = tmp_path / "out"
+    args = [str(src), "--output", str(out), "--budget", "4", "--model", "local-vision"]
+    assert shoot.main(args) == 0
+
+    # Two requests, the same eight stripped previews, and nothing about them.
+    assert len(server.calls) == 2
+    before = [r["id"] for r in _load(plain / "ranking.json")["ranked"]]
+    frames = {f["id"]: f for f in _load(out / "frames.json")["frames"]}
+    previews = _payload(out / "index.html")["previews"]
+    shown = [
+        (out / "previews" / f"{previews[frames[i]['path']]}.jpg").read_bytes()
+        for i in before[:8]
+    ]
+    for call in server.calls:
+        assert call[:4] == (
+            "127.0.0.1",
+            8077,
+            "/v1/chat/completions",
+            {"Content-Type": "application/json"},
+        )
+        assert _sent(call) == shown
+        text = json.dumps(call[4])
+        for private in ("SECRET", str(tmp_path), "f000", "scene-", "sharpness"):
+            assert private not in text
+
+    # The last of the eight leads now. The page and the frozen list agree.
+    lists = _load(out / "lists.json")
+    assert lists["suggested"] == before[7:3:-1]
+    assert lists["sharpness"] == _load(plain / "lists.json")["sharpness"]
+    manifest = _payload(out / "index.html")["manifest"]
+    assert [frames[i]["path"] for i in lists["suggested"]] == manifest["suggested"]
+    photos = {p["id"]: p for p in manifest["sheet"]["photos"]}
+    assert len(photos) == 11
+    lead = photos[manifest["suggested"][0]]["evidence"]
+    assert lead[0] == "Local model: note 8"
+    assert lead[-1] == ("local-vision compared 8 photos, this one was number 8 before")
+    untouched = photos[frames[before[8]]["path"]]["evidence"]
+    assert not any("model" in line for line in untouched)
+
+
+def test_a_failed_model_leaves_no_page(
+    src: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for n in range(2):
+        _picture(src / f"{n}.jpg")
+    out = tmp_path / "out"
+    base = [str(src), "--output", str(out)]
+    # A bad request is refused before any preview is made or server contacted.
+    for bad in (["--model", " "], ["--model", "m", "--port", "0"], ["--port", "8077"]):
+        assert shoot.main([*base, *bad]) == 2
+    server = _Server(ConnectionRefusedError())
+    monkeypatch.setattr("http.client.HTTPConnection", server)
+    capsys.readouterr()
+    assert shoot.main([*base, "--model", "local-vision"]) == 1
+    said = capsys.readouterr()
+    assert (said.out, len(server.calls)) == ("", 1)
+    assert "first pass" in said.err
+    assert "without --model" in said.err
+    assert not out.exists()
 
 
 @pytest.mark.parametrize(
@@ -261,7 +461,5 @@ def test_refusals_write_nothing(
     assert shoot.main([str(src), "--output", str(out), "--budget", "0"]) == 2
     monkeypatch.setattr("framedex.shoot.shutil.which", lambda _: None)
     assert shoot.main([str(src), "--output", str(out)]) == 2  # no exiftool
-    monkeypatch.setitem(sys.modules, "framedex.photo_rank", None)
-    assert shoot.main([str(src), "--output", str(out)]) == 2  # no ranking
     assert not out.exists()
     assert [p.name for p in src.iterdir()] == ["a.CR3"]

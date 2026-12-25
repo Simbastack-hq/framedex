@@ -4,6 +4,8 @@ Experimental and unreleased. Run it from source. The scoring may change.
 
 `framedex.photo_rank` puts the review previews of a shoot in a useful first order: strong frames first, one from each scene before a second from any, near repeats late. It runs on your machine with Pillow only. No model, no network, no cost per photo.
 
+To review a folder, use [`python -m framedex.shoot`](shoot.md), which calls this for you. This page is for calling it from code and for how the order is made.
+
 It hides nothing. Every frame you pass in comes back exactly once. The order says which frames are technically clear and visually different. It does not know which ones you will like.
 
 ## Use
@@ -54,7 +56,9 @@ lists, key = freeze_trial(ranked, budget=100)
 - `lists` is ready to save as `lists.json` for `python -m framedex.cull_trial score`. Both lists have exactly `budget` frames from the same pool. It replaces the `prepare` step, which ranks by model ratings instead.
 - `key` maps each pseudonym to your frame id, so you can write `picks.json`. Keep it away from the frozen lists.
 
-The ranking never sees ratings or picks. `freeze_trial` reads only `id`, `sharpness` and `scene`. Pseudonyms follow sorted frame ids, so give frames ids that do not reveal your picks. Unreadable frames stay in the pool but in neither list, and a budget larger than the readable frames is refused.
+The ranking never sees ratings or picks. `freeze_trial` reads only `id`, `sharpness` and `scene`. Pseudonyms follow sorted frame ids, so give frames ids that do not reveal your picks. Unreadable frames stay in the pool but in neither list, and a budget larger than the readable frames is refused. Equal scores are settled by frame id in both lists.
+
+`framedex.shoot` writes these lists for you under its own ids, see [Compare it with your own picks](shoot.md#compare-it-with-your-own-picks).
 
 ## Speed
 

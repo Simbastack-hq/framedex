@@ -11,4 +11,3 @@ Build three experimental source tools. Keep the released indexer and contact she
 ## Verification
 
 Check offline operation, drive changes, interruption, malformed inputs, duplicate names, budget limits, model failure and preserving originals. Run the existing Python and browser suites, type checks, lint and format. Measure accuracy and time only with a separate, approved, withheld shoot. No new release or change of defaults.
-
